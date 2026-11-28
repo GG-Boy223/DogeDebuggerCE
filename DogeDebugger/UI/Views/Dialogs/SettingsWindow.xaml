@@ -79,6 +79,48 @@
             <Border Grid.Column="1" Background="#FFE2E2E2" />
 
             <Grid Grid.Column="2">
+                <ScrollViewer x:Name="ScanPage" Padding="36,18,36,12" Visibility="Collapsed"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <TextBlock Text="扫描设置" FontSize="22" FontWeight="Bold"/>
+                        <TextBlock Text="结果列表" FontWeight="SemiBold" Margin="0,22,0,8"/>
+                        <Border Padding="16" CornerRadius="6" BorderThickness="1"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="18,0,0,0">
+                                    <ui:NumberBox x:Name="FoundResultsRefreshIntervalBox" Width="150" Minimum="1" Maximum="2147483647"
+                                                  SpinButtonPlacementMode="Compact" SmallChange="100"/>
+                                    <TextBlock Text="ms" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="刷新间隔"/>
+                                    <TextBlock Text="定时读取可见结果的当前值。" Margin="0,4,0,0"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <TextBlock Text="全部类型" FontWeight="SemiBold" Margin="0,22,0,8"/>
+                        <Border Padding="20" CornerRadius="6" BorderThickness="1"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                            <StackPanel>
+                                <TextBlock Text="选择“全部类型”扫描时参与的数值类型。" TextWrapping="Wrap"/>
+                                <UniformGrid Columns="3" Margin="0,16,0,12">
+                                    <CheckBox x:Name="ScanAllByteCheck" Content="单字节" IsChecked="{Binding Byte}" Margin="0,0,12,12"/>
+                                    <CheckBox x:Name="ScanAllInt16Check" Content="双字节" IsChecked="{Binding Int16}" Margin="0,0,12,12"/>
+                                    <CheckBox x:Name="ScanAllInt32Check" Content="四字节" IsChecked="{Binding Int32}" Margin="0,0,12,12"/>
+                                    <CheckBox x:Name="ScanAllInt64Check" Content="八字节" IsChecked="{Binding Int64}" Margin="0,0,12,12"/>
+                                    <CheckBox x:Name="ScanAllSingleCheck" Content="浮点数" IsChecked="{Binding Single}" Margin="0,0,12,12"/>
+                                    <CheckBox x:Name="ScanAllDoubleCheck" Content="双精度浮点" IsChecked="{Binding Double}" Margin="0,0,12,12"/>
+                                    <CheckBox x:Name="ScanAllCustomCheck" Content="所有自定义类型" IsChecked="{Binding Custom}" Margin="0,0,12,0"/>
+                                </UniformGrid>
+                                <TextBlock Text="这些选项全局保存，并在下次启动时恢复。自定义字符串类型不参与数值扫描。"
+                                           TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
                 <ScrollViewer x:Name="GeneralPage"
                               Padding="36,18,36,12"
                               VerticalScrollBarVisibility="Auto">
@@ -242,6 +284,28 @@
                                            Text="ms" />
                             </Grid>
                         </Border>
+                        <Border Margin="0,8,0,0" Padding="12" Background="White" BorderBrush="#FFE2E2E2" BorderThickness="1" CornerRadius="4">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition/><ColumnDefinition Width="170"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions>
+                                <ui:SymbolIcon Symbol="Clock20" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="地址表显示刷新间隔"/>
+                                    <TextBlock Foreground="#FF777777" FontSize="11" Text="控制实时值的显示频率，保存后立即应用到全部搜索标签。"/>
+                                </StackPanel>
+                                <ui:NumberBox x:Name="SavedAddressRefreshIntervalNumberBox" Grid.Column="2" Height="30" Minimum="1" Maximum="60000" SmallChange="10" SpinButtonPlacementMode="Compact"/>
+                                <TextBlock Grid.Column="3" Margin="8,0,0,0" VerticalAlignment="Center" Text="ms"/>
+                            </Grid>
+                        </Border>
+                        <TextBlock Text="地址列表" Margin="0,16,0,0" FontWeight="SemiBold"/>
+                        <Border Margin="0,8,0,0" Padding="16" CornerRadius="4" BorderThickness="1"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                            <StackPanel>
+                                <CheckBox x:Name="ShowValuesAsSignedCheck" Content="按有符号显示数值"/>
+                                <TextBlock Text="没有单独指定显示方式的地址记录使用此设置；扫描结果在下次初始化时采用。"
+                                           TextWrapping="Wrap" Margin="0,6,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
 
@@ -295,6 +359,8 @@
                 Background="#FFFAFAFA"
                 BorderBrush="#FFE2E2E2"
                 BorderThickness="0,1,0,0">
+            <Grid>
+            <TextBlock x:Name="SaveErrorText" Margin="20,6,226,6" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#D13438"/>
             <StackPanel Margin="0,0,20,0"
                         Orientation="Horizontal"
                         HorizontalAlignment="Right"
@@ -318,6 +384,7 @@
                     </StackPanel>
                 </ui:Button>
             </StackPanel>
+            </Grid>
         </Border>
     </Grid>
 </ui:FluentWindow>

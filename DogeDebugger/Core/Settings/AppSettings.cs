@@ -14,6 +14,8 @@ public sealed class AppSettings
     public int ValueLockIntervalMs { get; set; } = 10;
 
     public int SavedAddressRefreshIntervalMs { get; set; } = 100;
+    public int FoundResultsRefreshIntervalMs { get; set; } = 500;
+    public bool ShowValuesAsSigned { get; set; }
 
     public bool AddressListSortOnClick { get; set; } = true;
 
@@ -32,6 +34,7 @@ public sealed class AppSettings
     public bool SearchMemImage { get; set; } = true;
 
     public bool SearchMemMapped { get; set; }
+    public AllTypesScanSettings ScanAllTypes { get; set; } = new();
 
     public string MemorySearchStringEncoding { get; set; } = "UTF8";
 

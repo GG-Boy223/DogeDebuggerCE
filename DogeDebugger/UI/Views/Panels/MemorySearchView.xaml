@@ -148,7 +148,7 @@
         </Style>
 
         <DataTemplate DataType="{x:Type panels:SavedAddressRow}">
-            <Grid Height="24">
+            <Grid Height="30" ToolTip="{Binding ValueToolTip}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="44" />
                     <ColumnDefinition Width="220" />
@@ -160,12 +160,19 @@
                           Margin="8,0,0,0"
                           HorizontalAlignment="Left"
                           VerticalAlignment="Center"
-                          IsChecked="{Binding IsFrozen}" />
-                <TextBlock Grid.Column="1"
-                           Margin="5,0,0,0"
-                           VerticalAlignment="Center"
-                           Text="{Binding Description}"
-                           TextTrimming="CharacterEllipsis" />
+                          IsChecked="{Binding IsFrozen, Mode=OneWay}" Click="OnRecordActiveClick" />
+                <Grid Grid.Column="1" Margin="{Binding Indent}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="22" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <Button Content="{Binding ExpandGlyph}" IsEnabled="{Binding CanToggleExpanded}" BorderThickness="0" Padding="0" Background="Transparent" Click="OnRecordExpandClick" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding Description}" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style><Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{Binding DescriptionBrush}"/>
+                            <Style.Triggers><DataTrigger Binding="{Binding DescriptionBrush}" Value="{x:Null}">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                            </DataTrigger></Style.Triggers>
+                        </Style></TextBlock.Style>
+                    </TextBlock>
+                </Grid>
                 <TextBlock Grid.Column="2"
                            Margin="5,0,0,0"
                            VerticalAlignment="Center"
@@ -176,13 +183,16 @@
                            Margin="5,0,0,0"
                            VerticalAlignment="Center"
                            Text="{Binding TypeText}"
+                           ToolTip="{Binding TypeText}"
                            TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="4"
-                           Margin="5,0,0,0"
+                           Margin="5,0,32,0"
                            VerticalAlignment="Center"
                            FontFamily="Cascadia Code, Consolas, monospace"
-                           Text="{Binding Value}"
+                           Text="{Binding DisplayValue}"
                            TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="4" Text="ƒx" FontWeight="SemiBold" Foreground="#0078D4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"
+                           Visibility="{Binding HasFrozenExpression, Converter={StaticResource BoolToVis}}"/>
             </Grid>
         </DataTemplate>
 
@@ -241,6 +251,13 @@
                     <Run Text="{Binding ResultCount, Mode=OneWay}"
                          FontWeight="SemiBold" />
                 </TextBlock>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Visibility="{Binding HasDiskScan, Converter={StaticResource BoolToVis}}">
+                    <TextBox x:Name="ScanResultPositionBox" Text="{Binding ScanResultPosition, UpdateSourceTrigger=PropertyChanged}" Width="80" Padding="4,0" FontSize="11" ToolTip="结果序号（从 1 开始）"/>
+                    <Button Content="转到" Command="{Binding GoToScanResultCommand}" Padding="6,0" FontSize="11"/>
+                    <Button Content="上一页" Command="{Binding PreviousScanPageCommand}" Padding="6,0" FontSize="11"/>
+                    <TextBlock Text="{Binding ScanPageText}" VerticalAlignment="Center" Margin="6,0" FontSize="11"/>
+                    <Button Content="下一页" Command="{Binding NextScanPageCommand}" Padding="6,0" FontSize="11"/>
+                </StackPanel>
                 <TextBlock DockPanel.Dock="Right"
                            HorizontalAlignment="Right"
                            VerticalAlignment="Center"
@@ -284,23 +301,55 @@
                                 <Setter Property="Foreground"
                                         Value="{DynamicResource SystemFillColorSuccessBrush}" />
                             </DataTrigger>
+                            <DataTrigger Binding="{Binding IsLiveUnavailable}" Value="True">
+                                <Setter Property="Foreground" Value="#D13438"/>
+                            </DataTrigger>
                         </Style.Triggers>
                     </Style>
                 </DataGrid.RowStyle>
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="地址"
                                         Binding="{Binding DisplayAddress}"
-                                        Width="320" />
+                                        Width="2*" MinWidth="140" />
+                    <DataGridTextColumn x:Name="ResultTypeColumn" Header="类型" Binding="{Binding TypeText}" Width="100" Visibility="Collapsed">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="ToolTip" Value="{Binding TypeText}"/>
+                                <Setter Property="Margin" Value="4,0,6,0"/>
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                     <DataGridTextColumn Header="当前值"
-                                        Binding="{Binding DisplayValue}"
-                                        Width="140" />
-                    <DataGridTextColumn Header="先前值"
-                                        Binding="{Binding PreviousValueText}"
-                                        Width="140" />
-                    <DataGridTextColumn Width="*" />
+                                        Binding="{Binding LiveValue}"
+                                        Width="*" MinWidth="90">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="ToolTip" Value="{Binding LiveValueToolTip}"/>
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsLiveUnavailable}" Value="True"><Setter Property="Foreground" Value="#D13438"/></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="比较值"
+                                        Binding="{Binding LiveComparisonValue}"
+                                        Width="*" MinWidth="90">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="ToolTip" Value="{Binding ComparisonValueToolTip}"/>
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsComparisonUnavailable}" Value="True"><Setter Property="Foreground" Value="#D13438"/></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                 </DataGrid.Columns>
                 <DataGrid.ContextMenu>
-                    <ContextMenu>
+                    <ContextMenu Opened="OnResultMenuOpened" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                         <MenuItem Header="添加到地址列表"
                                   Click="OnAddSelectedToAddressListClick" />
                         <MenuItem Header="在反汇编中显示"
@@ -310,6 +359,13 @@
                         <Separator />
                         <MenuItem Header="复制地址"
                                   Click="OnCopySelectedAddressClick" />
+                        <Separator/>
+                        <MenuItem x:Name="ResultOppositeRadixMenu" Header="{Binding OppositeResultRadixText}" IsCheckable="True"
+                                  IsChecked="{Binding IsOppositeResultRadix, Mode=OneWay}" IsEnabled="{Binding CanChangeResultDisplay}"
+                                  Click="OnResultOppositeRadixClick"/>
+                        <MenuItem x:Name="ResultDefaultDisplayMenu" Header="默认" IsCheckable="True"
+                                  IsChecked="{Binding IsDefaultResultDisplay, Mode=OneWay}" IsEnabled="{Binding CanChangeResultDisplay}"
+                                  Click="OnResultDefaultDisplayClick"/>
                     </ContextMenu>
                 </DataGrid.ContextMenu>
             </DataGrid>
@@ -330,8 +386,8 @@
                                    Padding="0"
                                    FontSize="11"
                                    Style="{StaticResource MemoryPrimaryButtonStyle}"
-                                   Content="首次搜索"
-                                   Command="{Binding FirstScanCommand}" />
+                                   Content="{Binding PrimaryScanText}"
+                                   Command="{Binding PrimaryScanCommand}" />
                         <ui:Button Width="86"
                                    Height="30"
                                    Margin="6,0,0,0"
@@ -355,6 +411,33 @@
                                    Command="{Binding CancelScanCommand}" />
                     </StackPanel>
 
+                    <TextBlock Text="{Binding ScanProgressText}" Margin="0,5,0,0" TextWrapping="Wrap" FontSize="11"
+                               Visibility="{Binding IsScanning, Converter={StaticResource BoolToVis}}"/>
+
+                    <StackPanel Margin="0,6,0,0" Visibility="{Binding ShowSavedScanControls, Converter={StaticResource BoolToVis}}">
+                        <DockPanel>
+                            <TextBlock Text="比较基线" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <ComboBox x:Name="ScanReferenceCombo" ItemsSource="{Binding ScanReferences}"
+                                      SelectedItem="{Binding SelectedScanReference}" DisplayMemberPath="DisplayName"
+                                      IsEnabled="{Binding CanChooseScanReference}" MinHeight="28"
+                                      AutomationProperties.Name="再次扫描的比较基线"
+                                      ToolTip="候选地址始终来自当前结果；选择历史扫描提供比较值。"/>
+                        </DockPanel>
+                        <TextBlock Text="{Binding ScanComparisonText}" Margin="0,4,0,0" TextWrapping="Wrap" FontSize="11"/>
+                        <Expander x:Name="SavedScanExpander" Header="保存与管理扫描基线" Margin="0,4,0,0">
+                            <StackPanel Margin="0,4,0,4" IsEnabled="{Binding CanChooseScanReference}">
+                                <TextBlock Text="{Binding SavedScanHint}" TextWrapping="Wrap" FontSize="11"/>
+                                <TextBox x:Name="SavedScanNameInput" Text="{Binding SavedScanName, UpdateSourceTrigger=PropertyChanged}"
+                                         AutomationProperties.Name="扫描基线名称" MaxLength="128" Margin="0,5,0,0" MinHeight="28"/>
+                                <WrapPanel Margin="0,5,0,0">
+                                    <Button Content="保存当前结果" Command="{Binding SaveScanCommand}" Margin="0,0,6,0" Padding="8,3"/>
+                                    <Button Content="重命名所选" Command="{Binding RenameSavedScanCommand}" Margin="0,0,6,0" Padding="8,3"/>
+                                    <Button Content="删除所选" Command="{Binding DeleteSavedScanCommand}" Padding="8,3"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+
                     <Grid Margin="0,6,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="20" />
@@ -369,9 +452,14 @@
                                   HorizontalAlignment="Left"
                                   VerticalAlignment="Center"
                                   Content="16进制"
+                                  Visibility="{Binding ShowHexInput, Converter={StaticResource BoolToVis}}"
+                                  IsEnabled="{Binding CanUseHexInput}"
                                   IsChecked="{Binding IsHexValue}" />
+                        <CheckBox x:Name="BinaryDecimalCheck" Grid.Column="1" Content="十进制输入" Width="126" HorizontalAlignment="Left"
+                                  IsChecked="{Binding BinaryStringAsDecimal}" Visibility="{Binding IsBinaryType, Converter={StaticResource BoolToVis}}"/>
                         <Grid Grid.Column="2">
                             <TextBox x:Name="SearchValueInput"
+                                     IsEnabled="{Binding IsSearchValueEnabled}"
                                      Width="220"
                                      Padding="6,2"
                                      Text="{Binding SearchValue, UpdateSourceTrigger=PropertyChanged}"
@@ -382,6 +470,12 @@
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsByteArrayType}" Value="True">
                                                 <Setter Property="Height" Value="32" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsGroupType}" Value="True">
+                                                <Setter Property="Height" Value="64" />
+                                                <Setter Property="TextWrapping" Value="Wrap" />
+                                                <Setter Property="AcceptsReturn" Value="True" />
+                                                <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -446,7 +540,7 @@
                                   Width="316"
                                   Height="28"
                                   HorizontalAlignment="Left"
-                                  ItemsSource="{Binding ScanTypes}"
+                                  ItemsSource="{Binding AvailableScanTypes}"
                                   SelectedItem="{Binding SelectedScanType}"
                                   DisplayMemberPath="DisplayName" />
                     </Grid>
@@ -461,6 +555,7 @@
                                    Text="值类型" />
                         <ComboBox Grid.Column="1"
                                   x:Name="ValueTypeCombo"
+                                  IsEnabled="{Binding IsValueTypeEditable}"
                                   Width="316"
                                   Height="28"
                                   HorizontalAlignment="Left"
@@ -469,7 +564,66 @@
                                   DisplayMemberPath="DisplayName" />
                     </Grid>
 
-                    <Grid Margin="0,6,0,0">
+                    <StackPanel Margin="0,6,0,0" Visibility="{Binding IsCustomScanType, Converter={StaticResource BoolToVis}}">
+                        <DockPanel>
+                            <Button Content="刷新类型" DockPanel.Dock="Right" Command="{Binding RefreshCustomScanTypesCommand}" Padding="8,4" IsEnabled="{Binding IsValueTypeEditable}"/>
+                            <ComboBox x:Name="CustomScanTypeCombo" ItemsSource="{Binding CustomScanTypes}" SelectedItem="{Binding SelectedCustomScanType}" DisplayMemberPath="Name"
+                                      IsEnabled="{Binding IsValueTypeEditable}" MinWidth="200" Margin="0,0,6,0"/>
+                        </DockPanel>
+                        <TextBlock Text="{Binding CustomScanHint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        <TextBlock Text="{Binding CustomScanResultHint}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        <TextBlock Text="类型定义已更新或移除。当前结果仍可查看，请开始新的搜索后使用新定义。" TextWrapping="Wrap" Foreground="#B05B00" Margin="0,4,0,0"
+                                   Visibility="{Binding IsCustomDefinitionStale, Converter={StaticResource BoolToVis}}"/>
+                        <CheckBox Content="不区分大小写" IsChecked="{Binding IgnoreCase}" Visibility="{Binding IsCustomStringScan, Converter={StaticResource BoolToVis}}"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,6,0,0" Visibility="{Binding IsBinaryType, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="{Binding BitPatternSummary}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding BitPatternError}" TextWrapping="Wrap" Foreground="#D13438" Margin="0,3,0,0"/>
+                        <TextBlock Text="{Binding BitResultSummary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        <TextBlock Text="{Binding BinaryScanHint}" TextWrapping="Wrap" Margin="0,6,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,6,0,0" Visibility="{Binding IsGroupType, Converter={StaticResource BoolToVis}}">
+                        <Button x:Name="GroupScanBuilderButton" Content="生成分组表达式…" IsEnabled="{Binding IsGroupBuilderEnabled}" HorizontalAlignment="Left" Padding="10,5" Click="OnGroupScanBuilderClick"/>
+                        <TextBlock Text="{Binding GroupExpressionSummary}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        <StackPanel Visibility="{Binding ShowGroupResultExpression, Converter={StaticResource BoolToVis}}" Margin="0,6,0,0">
+                            <TextBlock Text="当前结果使用的表达式：" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="{Binding GroupResultExpression}" ToolTip="{Binding GroupResultExpression}" TextWrapping="Wrap" MaxHeight="60"/>
+                            <TextBlock Text="输入已修改，将在再次搜索时应用；添加条目仍使用当前结果的字段。" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="#B05B00"
+                                       Visibility="{Binding IsGroupDraftChanged, Converter={StaticResource BoolToVis}}"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding GroupExpressionError}" TextWrapping="Wrap" Foreground="#D13438" Margin="0,4,0,0"/>
+                        <TextBlock Text="{Binding GroupScanHint}" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    </StackPanel>
+                    <Border x:Name="AllTypesSummary" Margin="50,6,0,0" Width="316" Padding="10" CornerRadius="4"
+                            HorizontalAlignment="Left" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                            Visibility="{Binding IsAllTypes, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button x:Name="OpenScanSettingsButton" Content="扫描设置…" DockPanel.Dock="Right"
+                                        Padding="7,3" Margin="8,0,0,0" IsEnabled="{Binding CanOpenScanSettings}" Click="OnScanSettingsClick"/>
+                                <TextBlock Text="{Binding AllTypesSelectionText}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <TextBlock Text="{Binding AllTypesSummaryText}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" ToolTip="{Binding AllTypesAlignmentHint}"/>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Margin="50,4,0,0" Text="请至少选择一种参与扫描的数值类型。" TextWrapping="Wrap" Foreground="#FFE51400"
+                               Visibility="{Binding IsAllTypesSelectionInvalid, Converter={StaticResource BoolToVis}}"/>
+
+                    <Grid Margin="0,6,0,0" Visibility="{Binding IsFloatScanModeVisible, Converter={StaticResource BoolToVis}}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <TextBlock Text="浮点模式" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="FloatScanModeCombo" Grid.Column="1" Width="316" Height="28" HorizontalAlignment="Left"
+                                  IsEnabled="{Binding IsFloatModeEnabled}"
+                                  ItemsSource="{Binding FloatScanModes}" DisplayMemberPath="DisplayName" SelectedValuePath="Value" SelectedValue="{Binding FloatScanMode}"/>
+                    </Grid>
+                    <StackPanel Margin="50,6,0,0" Visibility="{Binding CanUsePercentage, Converter={StaticResource BoolToVis}}">
+                        <CheckBox Content="百分比范围" IsChecked="{Binding ScanPercentage}"/>
+                        <TextBlock Text="{Binding PercentageHint}" TextWrapping="Wrap" FontSize="11" Margin="0,4,0,0"
+                                   Visibility="{Binding ScanPercentage, Converter={StaticResource BoolToVis}}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    </StackPanel>
+
+                    <Grid Margin="0,6,0,0" Visibility="{Binding IsStringType, Converter={StaticResource BoolToVis}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="50" />
                             <ColumnDefinition Width="*" />
@@ -486,6 +640,7 @@
                                   SelectedItem="{Binding SelectedStringEncoding}"
                                   DisplayMemberPath="DisplayName" />
                     </Grid>
+                    <TextBlock Text="{Binding ResultStringEncodingText}" Margin="50,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
 
                     <Grid Margin="0,6,0,0"
                           Visibility="{Binding IsCustomCodePage, Converter={StaticResource BoolToVis}}">
@@ -511,6 +666,7 @@
 
                     <TextBlock Margin="0,3,0,0"
                                FontSize="11"
+                               Visibility="{Binding IsStringType, Converter={StaticResource BoolToVis}}"
                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                Text="含地址列表的字符串类型" />
 
@@ -522,6 +678,7 @@
                               Visibility="{Binding IsStringType, Converter={StaticResource BoolToVis}}" />
 
                     <GroupBox Width="366"
+                              IsEnabled="{Binding IsScanScopeEditable}"
                               Padding="6,4,6,1"
                               Header="内存搜索选项">
                         <GroupBox.Style>
@@ -598,34 +755,42 @@
                                       IsThreeState="True"
                                       IsChecked="{Binding IsCopyOnWrite}" />
 
-                            <Grid Margin="0,6,0,0">
+                            <Grid Margin="0,6,0,0" Visibility="{Binding ShowFastScanControls, Converter={StaticResource BoolToVis}}">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="126" />
-                                    <ColumnDefinition Width="46" />
+                                    <ColumnDefinition Width="84" />
+                                    <ColumnDefinition Width="122" />
                                     <ColumnDefinition Width="60" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <CheckBox Grid.Column="0"
-                                          Width="120"
+                                          Width="80"
                                           HorizontalAlignment="Left"
                                           VerticalAlignment="Center"
                                           Content="快速搜索"
                                           IsChecked="{Binding IsFastScanEnabled}" />
                                 <TextBox Grid.Column="1"
                                          x:Name="FastScanAlignmentInput"
-                                         Width="42"
+                                         Width="116"
                                          Height="26"
                                          Padding="6,2"
-                                         Text="{Binding FastScanAlignmentValue, UpdateSourceTrigger=PropertyChanged}" />
+                                         Text="{Binding FastScanParameter, UpdateSourceTrigger=PropertyChanged}"
+                                         IsEnabled="{Binding IsFastScanParameterEnabled}" ToolTip="{Binding FastScanParameterHint}"/>
                                 <RadioButton Grid.Column="2"
                                              VerticalAlignment="Center"
                                              Content="对齐"
+                                             IsEnabled="{Binding IsFastScanEnabled}"
                                              IsChecked="{Binding IsFastScanAligned}" />
                                 <RadioButton Grid.Column="3"
                                              VerticalAlignment="Center"
-                                             Content="结束位"
+                                             Content="末位"
+                                             IsEnabled="{Binding IsFastScanEnabled}"
                                              IsChecked="{Binding IsFastScanEnding}" />
                             </Grid>
+
+                            <TextBlock Text="{Binding FastScanParameterHint}" TextWrapping="Wrap" FontSize="11" Margin="0,5,0,0"
+                                       Visibility="{Binding ShowFastScanHint, Converter={StaticResource BoolToVis}}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="{Binding FastScanParameterError}" TextWrapping="Wrap" FontSize="11" Margin="0,3,0,0" Foreground="#D13438"
+                                       Visibility="{Binding IsFastScanParameterInvalid, Converter={StaticResource BoolToVis}}"/>
 
                             <CheckBox Margin="0,6,0,0"
                                       Width="149"
@@ -643,7 +808,7 @@
                       HorizontalAlignment="Stretch"
                       Background="{DynamicResource ControlStrokeColorDefaultBrush}" />
 
-        <Border Grid.Row="3"
+        <Border x:Name="AddressTablePanel" Grid.Row="3"
                 BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0">
             <Grid>
@@ -669,14 +834,12 @@
                                    FontSize="11"
                                    Content="导出"
                                    Command="{Binding ExportAddressListCommand}" />
-                        <ui:Button x:Name="HotkeyToggleButton"
-                                   Width="72"
-                                   Height="22"
-                                   Margin="6,0,0,0"
-                                   Padding="0"
-                                   FontSize="11"
-                                   Content="热键: 启用"
-                                   IsEnabled="False" />
+                        <CheckBox x:Name="HotkeyToggleButton" Content="启用地址表热键"
+                                  IsChecked="{Binding AddressTableHotkeysEnabled}" Margin="8,-4,0,0" />
+                        <ui:Button Content="完整刷新" Height="22" Padding="8,0" FontSize="11" Margin="12,0,0,0" Click="OnReinterpretTableClick"/>
+                        <ui:Button Content="表内文件…" Height="22" Padding="8,0" FontSize="11" Margin="8,0,0,0" Click="OnTableFilesClick"/>
+                        <ui:Button Content="表脚本…" Height="22" Padding="8,0" FontSize="11" Margin="8,0,0,0" Click="OnTableLuaClick"/>
+                        <TextBlock Text="{Binding SelectionSummary}" Margin="12,0,0,0" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                     </StackPanel>
                     <ui:Button Width="88"
                                Height="22"
@@ -721,23 +884,51 @@
                 <ListBox Grid.Row="2"
                          x:Name="SavedAddressTree"
                          ItemsSource="{Binding SavedAddresses}"
-                         SelectedItem="{Binding SelectedSavedAddress}"
+                         SelectionMode="Extended" SelectionChanged="OnAddressSelectionChanged" PreviewKeyDown="OnAddressKeyDown"
+                         AllowDrop="True" PreviewMouseLeftButtonDown="OnAddressDragStart" PreviewMouseLeftButtonUp="OnAddressDragMouseUp"
+                         PreviewMouseMove="OnAddressDragMove" DragOver="OnAddressDragOver" Drop="OnAddressDrop" DragLeave="OnAddressDragLeave"
                          BorderThickness="0"
                          Background="Transparent"
                          FontSize="12"
+                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                         MouseDoubleClick="OnRecordDoubleClick"
                          PreviewMouseRightButtonDown="OnSavedAddressPreviewMouseRightButtonDown">
+                    <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="0" />
+                    </Style></ListBox.ItemContainerStyle>
                     <ListBox.ContextMenu>
                         <ContextMenu>
                             <MenuItem Header="在反汇编中显示"
                                       Click="OnOpenSelectedSavedAddressClick" />
                             <MenuItem Header="在数据视图中显示"
                                       Click="OnOpenSelectedSavedAddressClick" />
-                            <MenuItem Header="冻结/解冻"
+                            <MenuItem Header="编辑条目…" Click="OnEditRecordClick" />
+                            <MenuItem Header="修改所选项的值…" InputGestureText="Enter" Click="OnWriteRecordClick" />
+                            <MenuItem Header="恢复上一次的值" Click="OnUndoRecordValueClick"
+                                      IsEnabled="{Binding PlacementTarget.DataContext.CanUndoSelectedValues, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                            <MenuItem Header="激活/停用所选项" InputGestureText="Space"
                                       Click="OnToggleSelectedSavedAddressClick" />
+                            <MenuItem Header="冻结方式">
+                                <MenuItem Header="保持数值" Tag="Frozen" Click="OnFreezeModeClick" />
+                                <MenuItem Header="允许增大" Tag="AllowIncrease" Click="OnFreezeModeClick" />
+                                <MenuItem Header="允许减小" Tag="AllowDecrease" Click="OnFreezeModeClick" />
+                            </MenuItem>
                             <MenuItem Header="复制地址"
                                       Click="OnCopySelectedSavedAddressClick" />
                             <Separator />
-                            <MenuItem Header="删除"
+                            <MenuItem Header="复制条目" InputGestureText="Ctrl+C" Click="OnCopyEntries"/>
+                            <MenuItem Header="剪切条目" InputGestureText="Ctrl+X" Click="OnCutEntries"/>
+                            <MenuItem Header="粘贴条目" InputGestureText="Ctrl+V" Click="OnPasteEntries"/>
+                            <MenuItem Header="粘贴为子项" Click="OnPasteChildren"/>
+                            <MenuItem Header="选择性粘贴…" InputGestureText="Ctrl+Shift+V" Click="OnPasteSpecial"/>
+                            <MenuItem Header="移到最外层末尾" Click="OnMoveToRoot"/>
+                            <Separator />
+                            <MenuItem Header="新建分组…" Click="OnNewGroupClick" />
+                            <MenuItem Header="新建脚本…" Click="OnNewScriptClick" />
+                            <MenuItem Header="添加子条目…" Click="OnAddChildRecordClick" />
+                            <MenuItem Header="删除所选项" InputGestureText="Delete"
                                       Click="OnDeleteSelectedSavedAddressClick" />
                             <MenuItem Header="清除地址列表"
                                       Click="OnClearSavedAddressesClick" />

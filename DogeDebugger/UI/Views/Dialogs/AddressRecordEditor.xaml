@@ -1,0 +1,148 @@
+<Window x:Class="DogeDebugger.UI.Views.Dialogs.AddressRecordEditor"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="编辑地址表条目" Width="780" Height="710" MinWidth="640" MinHeight="540"
+        WindowStartupLocation="CenterOwner" Background="{DynamicResource WindowBackgroundBrush}"
+        FontFamily="{DynamicResource AppUiFontFamily}" FontSize="13">
+    <Window.Resources>
+        <Style x:Key="Field" TargetType="TextBox">
+            <Setter Property="Padding" Value="10,6"/><Setter Property="Margin" Value="0,6,0,12"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Option" TargetType="CheckBox"><Setter Property="Margin" Value="0,0,20,16"/></Style>
+        <Style x:Key="Tab" TargetType="TabItem"><Setter Property="Padding" Value="16,10"/></Style>
+    </Window.Resources>
+    <Grid Margin="24">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,20">
+            <TextBlock Text="地址表条目" FontSize="25" FontWeight="SemiBold"/>
+            <TextBlock Text="设置地址、显示方式和激活行为。保存后应用到当前地址表。" Margin="0,7,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+        </StackPanel>
+        <TabControl x:Name="EditorTabs" Grid.Row="1" BorderThickness="0" Background="Transparent">
+            <TabItem Header="地址与类型" Style="{StaticResource Tab}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="4,16,14,0">
+                        <TextBlock Text="描述"/><TextBox x:Name="DescriptionBox" Style="{StaticResource Field}"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <StackPanel><TextBlock Text="值类型"/><ComboBox x:Name="TypeBox" Margin="0,6,0,16" Padding="8" SelectionChanged="OnTypeChanged"/></StackPanel>
+                            <StackPanel Grid.Column="2"><TextBlock Text="长度 · 编码单位 / 字节数"/><TextBox x:Name="LengthBox" Text="10" Style="{StaticResource Field}"/></StackPanel>
+                        </Grid>
+                        <StackPanel x:Name="CustomTypePanel" Visibility="Collapsed"><TextBlock Text="自定义类型名称（当前表 Lua 注册）"/><TextBox x:Name="CustomTypeNameBox" Style="{StaticResource Field}"/></StackPanel>
+                        <TextBlock Text="地址表达式"/>
+                        <TextBox x:Name="AddressBox" FontFamily="Consolas" Style="{StaticResource Field}" ToolTip="十六进制、模块名、[指针]，或相对父条目的 +偏移"/>
+                        <Button Content="编辑指针链与动态偏移 →" HorizontalAlignment="Left" Padding="12,8" Margin="0,0,0,12" Click="OnOpenOffsets"/>
+                        <WrapPanel>
+                            <CheckBox x:Name="HexBox" Content="十六进制显示" Style="{StaticResource Option}"/>
+                            <CheckBox x:Name="SignedBox" Content="有符号整数" Style="{StaticResource Option}"/>
+                            <CheckBox x:Name="ZeroBox" Content="字符串零终止" Style="{StaticResource Option}"/>
+                            <CheckBox x:Name="BinaryDisplayBox" Content="按二进制显示位域" Style="{StaticResource Option}"/>
+                        </WrapPanel>
+                        <Grid x:Name="StringEncodingPanel" Margin="0,0,0,16"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/><ColumnDefinition Width="150"/></Grid.ColumnDefinitions>
+                            <StackPanel><TextBlock Text="字符串编码"/><ComboBox x:Name="StringEncodingBox" DisplayMemberPath="DisplayName" SelectedValuePath="Value" SelectionChanged="OnStringEncodingChanged" Padding="8" Margin="0,6,0,0"/></StackPanel>
+                            <StackPanel Grid.Column="2"><TextBlock Text="自定义代码页"/><TextBox x:Name="StringCodePageBox" Text="936" Padding="8" Margin="0,6,0,0"/></StackPanel>
+                        </Grid>
+                        <TextBlock x:Name="EncodingHint" Text="UTF-16 长度按 16 位单元，UTF-32 按 32 位单元，其他编码按字节。" Margin="0,0,0,16" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <Grid x:Name="BitFieldsPanel">
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <StackPanel><TextBlock Text="位起始 · 0–7"/><TextBox x:Name="BitStartBox" Text="0" Style="{StaticResource Field}"/></StackPanel>
+                            <StackPanel Grid.Column="2"><TextBlock Text="位长度"/><TextBox x:Name="BitLengthBox" Text="1" Style="{StaticResource Field}"/></StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="父子行为" Style="{StaticResource Tab}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="4,24,14,0">
+                        <TextBlock Text="激活与改值" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,16"/>
+                        <CheckBox x:Name="ActivateChildrenBox" Content="激活此条目时，同时激活子项" Style="{StaticResource Option}"/>
+                        <CheckBox x:Name="DeactivateChildrenBox" Content="停用此条目时，同时停用子项" Style="{StaticResource Option}"/>
+                        <CheckBox x:Name="RecursiveWriteBox" Content="修改值时，同时设置子项的值" Style="{StaticResource Option}"/>
+                        <TextBlock Text="子项各自的递归设置决定是否继续向下传递。" Margin="0,0,0,28" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock Text="层级显示" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,16"/>
+                        <CheckBox x:Name="HideChildrenBox" Content="未激活时隐藏子项" Style="{StaticResource Option}"/>
+                        <CheckBox x:Name="AlwaysHideBox" Content="状态变化后始终折叠子项" Style="{StaticResource Option}"/>
+                        <CheckBox x:Name="ManualExpandBox" Content="允许手动折叠与展开" Style="{StaticResource Option}"/>
+                        <CheckBox x:Name="AllowManualExpandBox" Content="允许手动展开未激活时隐藏的子项" Style="{StaticResource Option}"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="下拉选项" Style="{StaticResource Tab}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="4,24,14,0">
+                        <TextBlock Text="数值与描述" FontSize="17" FontWeight="SemiBold"/>
+                        <TextBlock Text="每行填写 实际值:显示描述。只读描述模式可用 *:未匹配。" Margin="0,7,0,8" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <TextBox x:Name="DropDownBox" AcceptsReturn="True" Height="150" FontFamily="Consolas" Style="{StaticResource Field}" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"/>
+                        <WrapPanel>
+                            <CheckBox x:Name="DropDownReadOnlyBox" Content="仅允许选择预设项" Style="{StaticResource Option}"/>
+                            <CheckBox x:Name="DropDownDescriptionOnlyBox" Content="仅显示描述" Style="{StaticResource Option}"/>
+                            <CheckBox x:Name="DropDownDisplayBox" Content="在地址表显示选项" Style="{StaticResource Option}"/>
+                        </WrapPanel>
+                        <TextBlock Text="链接另一条目的选项" Margin="0,12,0,0"/>
+                        <TextBox x:Name="DropDownLinkBox" Style="{StaticResource Field}"/>
+                        <TextBlock Text="填写另一条目的描述，继承它的列表及显示设置。留空则使用上面的本地列表。" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="热键" Style="{StaticResource Tab}">
+                <Grid Margin="4,24,4,0">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <TextBlock Text="条目热键" FontSize="17" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="1" Text="键码用 + 分隔，最多 5 键。例如 Ctrl+F6：17+117。按住模式在松开后恢复。" Margin="0,7,0,18" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    <DataGrid x:Name="HotkeysGrid" Grid.Row="2" MinHeight="150" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" HeadersVisibility="Column" RowHeight="34" GridLinesVisibility="Horizontal">
+                        <DataGrid.Columns>
+                            <DataGridCheckBoxColumn Header="启用" Binding="{Binding Enabled}" Width="45"/>
+                            <DataGridTextColumn Header="键码" Binding="{Binding KeysText, ValidatesOnExceptions=True}" Width="95"/>
+                            <DataGridComboBoxColumn x:Name="HotkeyActionColumn" Header="动作" SelectedValueBinding="{Binding Action}" SelectedValuePath="Value" DisplayMemberPath="Label" Width="145"/>
+                            <DataGridTextColumn Header="值" Binding="{Binding Value}" Width="70"/>
+                            <DataGridCheckBoxColumn Header="按住" Binding="{Binding OnlyWhileDown}" Width="48"/>
+                            <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*" MinWidth="100"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,14,0,0"><Button Content="添加热键" Click="OnAddHotkey" Padding="14,8"/><Button Content="删除选中" Click="OnRemoveHotkey" Padding="14,8" Margin="8,0,0,0"/><Button Content="声音与朗读…" Click="OnEditHotkeySound" Padding="14,8" Margin="8,0,0,0"/></StackPanel>
+                </Grid>
+            </TabItem>
+            <TabItem x:Name="ScriptTab" Header="脚本" Style="{StaticResource Tab}">
+                <Grid Margin="4,24,4,0">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                    <TextBlock Text="脚本条目激活时执行 ENABLE，停用时执行 DISABLE。" Margin="0,0,0,14" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                    <Expander x:Name="ScriptExpander" Grid.Row="1" Header="Auto Assembler" IsExpanded="True">
+                        <TextBox x:Name="ScriptBox" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" Padding="12" Margin="0,10,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+                    </Expander>
+                </Grid>
+            </TabItem>
+            <TabItem x:Name="OffsetsTab" Header="指针链" Style="{StaticResource Tab}">
+                <Grid Margin="4,24,4,0">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <TextBlock Text="指针偏移" FontSize="17" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="1" Text="最上面是最终偏移。支持十六进制、符号及 Lua 表达式，例如 readInteger(address)+8。"
+                               Margin="0,8,0,16" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    <DataGrid x:Name="OffsetsGrid" Grid.Row="2" MinHeight="140" AutoGenerateColumns="False" CanUserAddRows="False"
+                              SelectionMode="Single" HeadersVisibility="Column" RowHeight="36" GridLinesVisibility="Horizontal">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="表达式" Binding="{Binding Expression, UpdateSourceTrigger=PropertyChanged}" Width="*" MinWidth="230"/>
+                            <DataGridTextColumn Header="间隔 · ms" Binding="{Binding IntervalMilliseconds, ValidatesOnExceptions=True}" Width="110"/>
+                            <DataGridCheckBoxColumn Header="仅完整刷新" Binding="{Binding UpdateOnFullRefresh}" Width="110"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,14,0,0">
+                        <Button Content="添加偏移" Click="OnAddOffset" Padding="12,8"/>
+                        <Button Content="删除" Click="OnRemoveOffset" Padding="12,8" Margin="8,0,0,0"/>
+                        <Button Content="上移" Click="OnMoveOffsetUp" Padding="12,8" Margin="8,0,0,0"/>
+                        <Button Content="下移" Click="OnMoveOffsetDown" Padding="12,8" Margin="8,0,0,0"/>
+                    </StackPanel>
+                    <TextBlock Grid.Row="4" Text="间隔留空时每次求值。勾选“仅完整刷新”后，成功求值会保持到手动刷新地址表；失败会显示具体原因。"
+                               Margin="0,16,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                </Grid>
+            </TabItem>
+        </TabControl>
+        <Border Grid.Row="2" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Margin="0,20,0,0" Padding="0,16,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="ErrorText" Foreground="#D13438" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                <Button Grid.Column="1" Content="取消" IsCancel="True" Padding="20,9"/>
+                <Button Grid.Column="2" Content="保存条目" IsDefault="True" Click="OnSave" Padding="20,9" Margin="8,0,0,0"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

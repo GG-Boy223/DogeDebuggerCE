@@ -1,0 +1,44 @@
+<Window x:Class="DogeDebugger.UI.Views.Dialogs.HardwareBreakpointDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="新增硬件断点" Width="480" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+        FontFamily="{DynamicResource AppUiFontFamily}" FontSize="13">
+    <StackPanel Margin="24">
+        <TextBlock Text="监视执行与内存访问" FontSize="21" FontWeight="SemiBold" />
+        <TextBlock Text="最多同时启用 4 个硬件断点。" Margin="0,6,0,20"
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+        <TextBlock Text="地址 · 十六进制" Margin="0,0,0,6" />
+        <TextBox x:Name="AddressBox" FontFamily="Cascadia Code, Consolas" Padding="10,8" />
+        <Grid Margin="0,16,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="16" /><ColumnDefinition Width="120" /></Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="触发条件" Margin="0,0,0,6" />
+                <ComboBox x:Name="KindBox" SelectedIndex="0" SelectionChanged="OnKindChanged" Padding="8,6">
+                    <ComboBoxItem Content="执行指令" />
+                    <ComboBoxItem Content="写入内存" />
+                    <ComboBoxItem Content="读取或写入" />
+                </ComboBox>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="监视长度" Margin="0,0,0,6" />
+                <ComboBox x:Name="SizeBox" SelectedIndex="0" Padding="8,6">
+                    <ComboBoxItem Content="1 字节" Tag="1" /><ComboBoxItem Content="2 字节" Tag="2" />
+                    <ComboBoxItem Content="4 字节" Tag="4" /><ComboBoxItem x:Name="EightBytes" Content="8 字节" Tag="8" />
+                </ComboBox>
+            </StackPanel>
+        </Grid>
+        <TextBlock Text="Lua 条件 · 可选" Margin="0,16,0,6" />
+        <TextBox x:Name="ConditionBox" Padding="10,8" FontFamily="Cascadia Code, Consolas" />
+        <TextBlock Text="地址需按长度对齐。x86/x64 硬件将读取监视实现为读写监视。"
+                   Margin="0,14,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+        <TextBlock x:Name="ErrorText" Foreground="#D13438" TextWrapping="Wrap" Margin="0,12,0,0" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="取消" IsCancel="True" Padding="18,8" />
+            <Button Content="创建断点" IsDefault="True" Click="OnCreate" Padding="18,8"
+                    Background="{DynamicResource AccentBrush}" Foreground="White" />
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -15,5 +15,8 @@ public enum MemoryValueKind
     Utf8String,
     Utf16String,
     ByteArray,
-    AllTypes
+    AllTypes,
+    Grouped,
+    Binary,
+    Custom
 }

@@ -1,0 +1,99 @@
+<Window x:Class="DogeDebugger.UI.Views.Dialogs.ManualAddressDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="手动添加地址" Width="580" MinWidth="500" SizeToContent="Height" MaxHeight="850"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{DynamicResource WindowBackgroundBrush}"
+        FontFamily="{DynamicResource AppUiFontFamily}" FontSize="13">
+    <Window.Resources>
+        <Style x:Key="Field" TargetType="TextBox">
+            <Setter Property="Padding" Value="8,5"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="20">
+        <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="700">
+            <StackPanel>
+                <TextBlock Text="地址" Margin="0,0,0,5"/>
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+                    <TextBox x:Name="AddressBox" Style="{StaticResource Field}" FontFamily="Consolas" TextChanged="OnInputChanged"
+                             AutomationProperties.Name="地址" ToolTip="十六进制地址或模块名，例如 game.exe+1234"/>
+                    <TextBlock x:Name="ValuePreview" Grid.Column="1" Text="= ???" Margin="12,0,0,0" VerticalAlignment="Center"
+                               FontFamily="Consolas" TextTrimming="CharacterEllipsis" AutomationProperties.Name="当前值"/>
+                </Grid>
+                <TextBlock Text="描述" Margin="0,12,0,5"/>
+                <TextBox x:Name="DescriptionBox" Style="{StaticResource Field}" AutomationProperties.Name="描述"/>
+                <TextBlock Text="类型" Margin="0,12,0,5"/>
+                <ComboBox x:Name="TypeBox" DisplayMemberPath="Label" SelectedValuePath="Value" SelectionChanged="OnTypeChanged"
+                          Padding="8,5" AutomationProperties.Name="类型"/>
+                <WrapPanel x:Name="NumericOptions" Margin="0,10,0,0">
+                    <CheckBox x:Name="HexBox" Content="十六进制" Margin="0,0,20,0" Checked="OnInputChanged" Unchecked="OnInputChanged"/>
+                    <CheckBox x:Name="SignedBox" Content="有符号" Checked="OnInputChanged" Unchecked="OnInputChanged"/>
+                </WrapPanel>
+                <StackPanel x:Name="CustomTypePanel" Visibility="Collapsed" Margin="0,10,0,0">
+                    <TextBlock Text="自定义类型名称" Margin="0,0,0,5"/>
+                    <ComboBox x:Name="CustomTypeBox" IsEditable="True" IsTextSearchEnabled="False" DisplayMemberPath="Name" SelectedValuePath="Name"
+                              Padding="8,5" SelectionChanged="OnInputChanged" TextBoxBase.TextChanged="OnInputChanged"/>
+                    <TextBlock Text="在当前表脚本中使用 registerCustomTypeLua 注册；按名称选择，预览会显示转换错误。" TextWrapping="Wrap" Margin="0,5,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+                <WrapPanel x:Name="LengthPanel" Visibility="Collapsed" Margin="0,12,0,0">
+                    <TextBlock Text="长度" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox x:Name="LengthBox" Text="10" Width="76" Style="{StaticResource Field}" TextChanged="OnInputChanged" AutomationProperties.Name="长度"/>
+                    <CheckBox x:Name="UnicodeBox" Content="Unicode" VerticalAlignment="Center" Margin="16,0,0,0" Checked="OnEncodingChanged" Unchecked="OnEncodingChanged"/>
+                    <CheckBox x:Name="CodePageBox" Content="系统代码页" VerticalAlignment="Center" Margin="16,0,0,0" Checked="OnEncodingChanged" Unchecked="OnEncodingChanged"/>
+                </WrapPanel>
+                <TextBlock x:Name="EncodingNote" Visibility="Collapsed" Margin="0,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                <WrapPanel x:Name="BinaryPanel" Visibility="Collapsed" Margin="0,12,0,0">
+                    <TextBlock Text="起始位" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="BitStartBox" Width="65" Padding="6,4" SelectionChanged="OnInputChanged" AutomationProperties.Name="起始位"/>
+                    <TextBlock Text="位数" VerticalAlignment="Center" Margin="14,0,8,0"/>
+                    <TextBox x:Name="BitLengthBox" Text="1" Width="65" Style="{StaticResource Field}" TextChanged="OnInputChanged" AutomationProperties.Name="位数"/>
+                    <CheckBox x:Name="BinaryDisplayBox" Content="二进制显示" VerticalAlignment="Center" Margin="16,0,0,0" Checked="OnInputChanged" Unchecked="OnInputChanged"/>
+                </WrapPanel>
+                <CheckBox x:Name="PointerBox" Content="指针" Margin="0,14,0,0" Checked="OnPointerChanged" Unchecked="OnPointerChanged"/>
+                <Border x:Name="PointerPanel" Visibility="Collapsed" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,10,0,0">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="166"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <TextBlock Text="偏移（十六进制）"/>
+                            <TextBlock Grid.Column="1" Text="解析结果" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        </Grid>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="230">
+                            <ItemsControl x:Name="OffsetsList">
+                                <ItemsControl.ItemTemplate><DataTemplate>
+                                    <Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="166"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <Grid Margin="0,0,12,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="28"/><ColumnDefinition Width="28"/></Grid.ColumnDefinitions>
+                                            <TextBox Text="{Binding Expression, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" FontFamily="Consolas" AutomationProperties.Name="指针偏移"/>
+                                            <Button Grid.Column="1" Content="−" Padding="0" Click="OnDecreaseOffset" ToolTip="减少偏移；Shift 按 1，Ctrl 切换 4/8 字节"/>
+                                            <Button Grid.Column="2" Content="+" Padding="0" Click="OnIncreaseOffset" ToolTip="增加偏移；Shift 按 1，Ctrl 切换 4/8 字节"/>
+                                        </Grid>
+                                        <TextBlock Grid.Column="1" Text="{Binding Preview}" ToolTip="{Binding Preview}" FontFamily="Consolas" FontSize="11"
+                                                   VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </Grid>
+                                </DataTemplate></ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                        <TextBlock Text="基址" Margin="0,2,0,5"/>
+                        <TextBox x:Name="BaseAddressBox" Style="{StaticResource Field}" FontFamily="Consolas" TextChanged="OnInputChanged" AutomationProperties.Name="指针基址"/>
+                        <DockPanel Margin="0,10,0,0">
+                            <TextBlock Text="最上面是最终偏移" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel Orientation="Horizontal">
+                                <Button x:Name="AddOffsetButton" Content="添加偏移" Click="OnAddOffset" Padding="10,5" ToolTip="在上方添加；按住 Ctrl 在下方添加"/>
+                                <Button x:Name="RemoveOffsetButton" Content="移除偏移" Click="OnRemoveOffset" Padding="10,5" Margin="6,0,0,0" ToolTip="移除最上方偏移；按住 Ctrl 移除最下方"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="PreviewError" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,10,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+            </StackPanel>
+        </ScrollViewer>
+        <Grid Grid.Row="1" Margin="0,18,0,0">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="ErrorText" Grid.ColumnSpan="3" Foreground="#D13438" TextWrapping="Wrap" Margin="0,0,0,8"/>
+            <Button x:Name="AdvancedButton" Grid.Row="1" Content="高级…" HorizontalAlignment="Left" Padding="12,7" Click="OnAdvanced"
+                    ToolTip="热键、下拉选项、父子行为、动态偏移和更多编码设置"/>
+            <Button x:Name="SaveButton" Grid.Row="1" Grid.Column="1" Content="确定" IsDefault="True" Padding="22,7" Click="OnSave"/>
+            <Button Grid.Row="1" Grid.Column="2" Content="取消" IsCancel="True" Padding="22,7" Margin="8,0,0,0"/>
+        </Grid>
+    </Grid>
+</Window>

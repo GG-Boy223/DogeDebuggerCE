@@ -33,8 +33,9 @@ public sealed class SettingsStore
         ArgumentNullException.ThrowIfNull(settings);
         lock (_sync)
         {
-            Current = Normalize(settings);
-            SaveCore(Current);
+            var normalized = Normalize(settings);
+            SaveCore(normalized);
+            Current = normalized;
         }
 
         Changed?.Invoke(Current);
@@ -99,6 +100,7 @@ public sealed class SettingsStore
 
     private static AppSettings Normalize(AppSettings settings)
     {
+        settings.ScanAllTypes ??= new();
         settings.SourceDebugging ??= new SourceDebuggingSettings();
         settings.DebugEvents ??= new DebugEventSettings();
         settings.ExceptionHandling ??= new ExceptionHandlingSettings();
@@ -112,6 +114,9 @@ public sealed class SettingsStore
         settings.PluginStates ??=
             new Dictionary<string, PluginStateSettings>(StringComparer.OrdinalIgnoreCase);
         settings.AutoAttachIntervalMs = Math.Clamp(settings.AutoAttachIntervalMs, 100, 60_000);
+        settings.ValueLockIntervalMs = Math.Clamp(settings.ValueLockIntervalMs, 1, 60_000);
+        settings.SavedAddressRefreshIntervalMs = Math.Clamp(settings.SavedAddressRefreshIntervalMs, 1, 60_000);
+        settings.FoundResultsRefreshIntervalMs = Math.Max(settings.FoundResultsRefreshIntervalMs, 1);
         settings.AgentToolsShellTimeoutSeconds = Math.Clamp(
             settings.AgentToolsShellTimeoutSeconds,
             5,

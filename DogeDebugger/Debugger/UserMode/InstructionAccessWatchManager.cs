@@ -32,7 +32,7 @@ public sealed class InstructionAccessWatchManager : IDisposable
             Timeout.Infinite,
             Timeout.Infinite);
         _debugger.InternalBreakpointHit += HandleInternalBreakpointHit;
-        _debugger.Paused += HandlePaused;
+        _debugger.StateChanged += HandleDebuggerStateChanged;
     }
 
     public event Action<InstructionAccessWatchSnapshot>? Updated;
@@ -334,7 +334,7 @@ public sealed class InstructionAccessWatchManager : IDisposable
 
         _disposed = true;
         _debugger.InternalBreakpointHit -= HandleInternalBreakpointHit;
-        _debugger.Paused -= HandlePaused;
+        _debugger.StateChanged -= HandleDebuggerStateChanged;
         _drainTimer.Change(Timeout.Infinite, Timeout.Infinite);
         _drainTimer.Dispose();
         foreach (WatchRegistration registration in _watches.Values)
@@ -430,22 +430,6 @@ public sealed class InstructionAccessWatchManager : IDisposable
         return true;
     }
 
-    private void HandlePaused(
-        object? sender,
-        DebuggerPausedEventArgs eventArgs)
-    {
-        if (eventArgs.Reason != DebuggerPauseReason.Breakpoint ||
-            !_debugger.Breakpoints.TryResolveHit(
-                eventArgs.Event.Address,
-                out BreakpointEntry? breakpoint) ||
-            breakpoint is not { IsInternal: true })
-        {
-            return;
-        }
-
-        _ = _debugger.ContinueAsync();
-    }
-
     private void DrainPendingRecords()
     {
         if (_disposed || !_drainGate.Wait(0))
@@ -514,6 +498,23 @@ public sealed class InstructionAccessWatchManager : IDisposable
         {
             _drainGate.Release();
         }
+    }
+
+    private void HandleDebuggerStateChanged(object? sender, DebuggerStateChangedEventArgs args)
+    {
+        if (args.IsDebugging) return;
+        foreach (WatchRegistration registration in _watches.Values)
+        {
+            lock (registration.SyncRoot)
+            {
+                registration.State = InstructionAccessWatchState.Stopped;
+                registration.StoppedAt ??= DateTime.UtcNow;
+                registration.BreakpointOwned = false;
+            }
+            Publish(registration);
+            StateChanged?.Invoke(registration.WatchId);
+        }
+        _drainTimer.Change(Timeout.Infinite, Timeout.Infinite);
     }
 
     private InstructionAccessWatchSnapshot CreateSnapshot(

@@ -8,6 +8,8 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DogeDebugger.Core.Modules;
 using DogeDebugger.Core.Search;
+using DogeDebugger.Core.Settings;
+using DogeDebugger.Core.Shortcuts;
 using DogeDebugger.Debugger.Session;
 using Microsoft.Win32;
 
@@ -21,7 +23,15 @@ public partial class MemorySearchViewModel : ObservableObject
     private readonly Action<ulong> _navigateToAddress;
     private CancellationTokenSource? _scanCancellation;
     private MemoryValueMatch[]? _undoSnapshot;
+    private bool _undoHasSearched, _undoTruncated;
+    private long _scanGeneration;
     private readonly DispatcherTimer _savedAddressRefreshTimer;
+    private readonly AddressTableRuntime _addressTable;
+    private readonly HotkeyFeedbackPlayer _hotkeyFeedback = new();
+    private readonly SettingsStore? _tableSettings;
+    private bool _addressTableDisposed;
+    private readonly Dictionary<CheatTableEntry, SavedAddressRow> _tableRows = [];
+    private bool _refreshingAddressTable;
     private bool _byteArrayOptionsSaved;
     private bool _savedIncludeMappedMemory;
     private bool? _savedWritable;
@@ -137,19 +147,33 @@ public partial class MemorySearchViewModel : ObservableObject
     private object? _selectedSavedAddress;
 
     public MemorySearchViewModel(DebuggerSession session, Action<ulong> navigateToAddress)
+        : this(session, navigateToAddress, null) { }
+
+    public MemorySearchViewModel(DebuggerSession session, Action<ulong> navigateToAddress, SettingsStore? settings)
+        : this(session, navigateToAddress, settings, new DogeDebugger.UI.Services.AddressEntryClipboard()) { }
+
+    public MemorySearchViewModel(DebuggerSession session, Action<ulong> navigateToAddress, SettingsStore? settings,
+        DogeDebugger.UI.Services.IAddressEntryClipboard entryClipboard)
     {
+        _entryClipboard = entryClipboard;
         _session = session;
+        _tableSettings = settings;
+        _addressTable = new AddressTableRuntime(session.Target, TimeSpan.FromMilliseconds(settings?.Current.ValueLockIntervalMs ?? 10), settings?.Current.ShowValuesAsSigned ?? false);
+        _addressTable.HotkeyFeedback += OnHotkeyFeedback;
+        _session.TargetClosing += PrepareAddressTableForTargetCloseAsync;
         _navigateToAddress = navigateToAddress;
         _selectedScanType = ScanTypes[0];
         _selectedValueType = ValueTypes[2];
         _selectedStringEncoding = StringEncodingOptions[0];
+        ApplyScanTypePreferences(settings?.Current.ScanAllTypes ?? new());
         ModuleList.Add(AllModulesDisplay);
         _savedAddressRefreshTimer = new DispatcherTimer(
-            TimeSpan.FromMilliseconds(500),
+            TimeSpan.FromMilliseconds(settings?.Current.SavedAddressRefreshIntervalMs ?? 100),
             DispatcherPriority.Background,
             (_, _) => RefreshSavedAddressValues(),
             Dispatcher.CurrentDispatcher);
         _savedAddressRefreshTimer.Start();
+        if (settings is not null) settings.Changed += OnAddressTableSettingsChanged;
     }
 
     public IReadOnlyList<ScanTypeOption> ScanTypes { get; } =
@@ -177,26 +201,15 @@ public partial class MemorySearchViewModel : ObservableObject
         new("双精度浮点", MemoryValueKind.Double),
         new("字符串", MemoryValueKind.Utf8String),
         new("字节数组 (特征码/AOB)", MemoryValueKind.ByteArray),
-        new("全部类型", MemoryValueKind.AllTypes)
+        new("全部类型", MemoryValueKind.AllTypes),
+        new("分组", MemoryValueKind.Grouped),
+        new("二进制（位扫描）", MemoryValueKind.Binary),
+        new("自定义类型", MemoryValueKind.Custom)
     ];
 
-    public IReadOnlyList<StringEncodingOption> StringEncodingOptions { get; } =
-    [
-        new("UTF-8", StringEncodingKind.Utf8),
-        new("UTF-16 LE", StringEncodingKind.Utf16),
-        new("UTF-16 BE", StringEncodingKind.Utf16BigEndian),
-        new("UTF-32 LE", StringEncodingKind.Utf32),
-        new("UTF-32 BE", StringEncodingKind.Utf32BigEndian),
-        new("ASCII", StringEncodingKind.Ascii),
-        new("GBK (简体中文)", StringEncodingKind.Gbk),
-        new("GB18030", StringEncodingKind.Gb18030),
-        new("BIG5 (繁体中文)", StringEncodingKind.Big5),
-        new("Shift-JIS (日文)", StringEncodingKind.ShiftJis),
-        new("EUC-KR (韩文)", StringEncodingKind.EucKr),
-        new("Latin-1 (ISO-8859-1)", StringEncodingKind.Latin1),
-        new("Windows-1252", StringEncodingKind.Windows1252),
-        new("自定义代码页…", StringEncodingKind.Custom)
-    ];
+    public IReadOnlyList<StringEncodingOption> StringEncodingOptions => StringEncodingCatalog.Options;
+    public string ResultStringEncodingText => Results.FirstOrDefault()?.StringFormat is { } format
+        ? $"当前结果：{format.DisplayName} · {(format.ZeroTerminate ? "包含零终止符" : "固定字节长度")}" : string.Empty;
 
     public ObservableCollection<MemoryValueMatch> Results { get; } = [];
 
@@ -210,7 +223,7 @@ public partial class MemorySearchViewModel : ObservableObject
     public bool IsSearchValueEnabled => NeedsValue(SelectedScanType.Value);
 
     public bool IsSecondValueEnabled =>
-        SelectedScanType.Value == MemoryScanType.ValueBetween;
+        SelectedScanType.Value == MemoryScanType.ValueBetween || ScanPercentage && CanUsePercentage;
 
     public bool IsStringType =>
         SelectedValueType.Value is
@@ -236,7 +249,7 @@ public partial class MemorySearchViewModel : ObservableObject
         IsCustomCodePage &&
         !StringEncodingCatalog.IsValidCodePage(CustomCodePage);
 
-    public string SearchValueHint => IsByteArrayType
+    public string SearchValueHint => IsBinaryType ? BinaryScanHint : IsGroupType ? GroupScanHint : IsByteArrayType
         ? ByteArrayHint
         : IsStringType
             ? "输入要搜索的字符串"
@@ -288,35 +301,42 @@ public partial class MemorySearchViewModel : ObservableObject
 
         _scanCancellation?.Dispose();
         _scanCancellation = new CancellationTokenSource();
+        long generation = ++_scanGeneration;
+        CancellationToken scanToken = _scanCancellation.Token;
         IsScanning = true;
+        InvalidateLiveScanValues();
         StatusText = "首次扫描中...";
         try
         {
+            if (await ExecuteDiskScanAsync(options!, first: true, generation, scanToken)) return;
             MemoryValueScanResult result = await Task.Run(
-                    () => _session.ScanValues(options!, _scanCancellation.Token),
-                    _scanCancellation.Token)
+                    () => _session.ScanValues(options!, scanToken),
+                    scanToken)
                 .ConfigureAwait(true);
-            _undoSnapshot = Results.ToArray();
+            if (generation != _scanGeneration) return;
+            _undoDiskScan?.Dispose(); _undoDiskScan = _diskScan; _diskScan = null; NotifyScanPages();
+            _undoSnapshot = Results.ToArray(); _undoHasSearched = HasSearched; _undoTruncated = IsResultTruncated; _undoScanScope = _scanScope; _undoPageOffset = _pageOffset;
+            _scanScope = new(options!);
             ApplyResult(result, firstScan: true);
         }
         catch (OperationCanceledException)
         {
-            StatusText = "扫描已取消";
+            if (generation == _scanGeneration) StatusText = "扫描已取消";
         }
         catch (Exception exception)
         {
-            StatusText = exception.Message;
+            if (generation == _scanGeneration) StatusText = exception.Message;
         }
         finally
         {
-            IsScanning = false;
+            if (generation == _scanGeneration) IsScanning = false;
         }
     }
 
     [RelayCommand(CanExecute = nameof(CanNextScan))]
     private async Task NextScanAsync()
     {
-        if (!TryBuildOptions(out MemoryValueScanOptions? options, out string error))
+        if (!TryBuildOptions(out MemoryValueScanOptions? options, out string error, refining: true))
         {
             StatusText = error;
             return;
@@ -325,28 +345,34 @@ public partial class MemorySearchViewModel : ObservableObject
         MemoryValueMatch[] previous = Results.ToArray();
         _scanCancellation?.Dispose();
         _scanCancellation = new CancellationTokenSource();
+        long generation = ++_scanGeneration;
+        CancellationToken scanToken = _scanCancellation.Token;
         IsScanning = true;
+        InvalidateLiveScanValues();
         StatusText = "再次扫描中...";
         try
         {
+            if (await ExecuteDiskScanAsync(options!, first: false, generation, scanToken)) return;
             MemoryValueScanResult result = await Task.Run(
-                    () => _session.RefineValues(previous, options!, _scanCancellation.Token),
-                    _scanCancellation.Token)
+                    () => _session.RefineValues(previous, options!, scanToken),
+                    scanToken)
                 .ConfigureAwait(true);
-            _undoSnapshot = previous;
+            if (generation != _scanGeneration) return;
+            _undoSnapshot = previous; _undoHasSearched = HasSearched; _undoTruncated = IsResultTruncated; _undoScanScope = _scanScope;
+            _undoDiskScan?.Dispose(); _undoDiskScan = null;
             ApplyResult(result, firstScan: false);
         }
         catch (OperationCanceledException)
         {
-            StatusText = "扫描已取消";
+            if (generation == _scanGeneration) StatusText = "扫描已取消";
         }
         catch (Exception exception)
         {
-            StatusText = exception.Message;
+            if (generation == _scanGeneration) StatusText = exception.Message;
         }
         finally
         {
-            IsScanning = false;
+            if (generation == _scanGeneration) IsScanning = false;
         }
     }
 
@@ -364,32 +390,46 @@ public partial class MemorySearchViewModel : ObservableObject
             return;
         }
 
-        Results.Clear();
-        foreach (MemoryValueMatch match in _undoSnapshot)
-        {
-            Results.Add(match);
-        }
+        _pageCancellation?.Cancel(); _pageCancellation = null; IsScanPageLoading = false;
+        _diskScan?.Dispose(); _diskScan = _undoDiskScan; _undoDiskScan = null;
+        _pageOffset = _diskScan is not null ? _undoPageOffset : 0;
+        _pageHistory.Clear(); _pageHistory.AddRange(_undoPageHistory); _undoPageHistory = [];
+        DisplayScanPage(_undoSnapshot);
 
-        ResultCount = Results.Count;
-        IsNextScanAvailable = Results.Count > 0;
+        ResultCount = _diskScan?.Count ?? Results.Count;
+        _scanScope = _undoScanScope;
+        HasSearched = _undoHasSearched;
+        ScanComparisonText = _undoComparisonText;
+        if (!HasSearched) { _savedScans.Clear(); RefreshSavedScanChoices(); }
+        IsNextScanAvailable = ResultCount > 0 || _diskScan is { IsRawSnapshot: true, StorageBytes: > 32 };
         SelectedResult = Results.FirstOrDefault();
-        IsResultTruncated = false;
+        IsResultTruncated = _undoTruncated;
         _undoSnapshot = null;
         StatusText = $"已撤销，恢复 {ResultCount:N0} 项";
+        OnPropertyChanged(nameof(ResultStringEncodingText));
+        NotifyScanPages();
     }
 
     [RelayCommand]
     private void ResetScan()
     {
+        _resultInverseRadix = false;
+        _resultDisplayKind = null; _resultDisplayCustom = null;
+        _scanGeneration++;
         _scanCancellation?.Cancel();
+        ReleaseScanStorage();
+        IsScanning = false;
         Results.Clear();
         _undoSnapshot = null;
+        _scanScope = null; _undoScanScope = null;
+        OnSelectedNumericTypesChanged(SelectedNumericTypes);
         ResultCount = 0;
         HasSearched = false;
         IsNextScanAvailable = false;
         IsResultTruncated = false;
         SelectedResult = null;
         StatusText = "就绪";
+        OnPropertyChanged(nameof(ResultStringEncodingText));
     }
 
     [RelayCommand]
@@ -400,24 +440,28 @@ public partial class MemorySearchViewModel : ObservableObject
             return;
         }
 
+        if (SelectedResult.Kind == MemoryValueKind.Grouped) { AddGroupMatchToAddressList(SelectedResult); return; }
+
         MemoryValueKind kind = SelectedResult.Kind == MemoryValueKind.AllTypes
             ? MemoryValueKind.Int32
             : SelectedResult.Kind;
         if (SavedAddresses.OfType<SavedAddressRow>().Any(
                 row => row.Address == SelectedResult.Address &&
-                       row.ValueKind == kind))
+                       (SelectedResult.CustomFormat is { } customFormat
+                           ? row.Entry.IsCustom && row.Entry.CustomTypeName.Equals(customFormat.Type.Name, StringComparison.OrdinalIgnoreCase)
+                           : SelectedResult.BitFormat is { } bitFormat
+                           ? row.ValueKind == MemoryValueKind.Binary && row.Entry.BitStart == SelectedResult.BitStart && row.Entry.BitLength == bitFormat.Length
+                           : SelectedResult.StringFormat is { } format
+                           ? row.Entry.IsString && MemoryStringFormat.FromEntry(row.Entry) == format
+                           : row.ValueKind == kind)))
         {
             StatusText = "该结果已存在于地址列表";
             return;
         }
 
-        SavedAddresses.Add(new SavedAddressRow
-        {
-            Address = SelectedResult.Address,
-            ValueKind = kind,
-            Value = SelectedResult.DisplayValue,
-            Description = string.Empty
-        });
+        CheatTableEntry entry = SavedAddressTableCodec.FromMatch(SelectedResult, IsHexValue);
+        entry.SignedOverride = null; // CE addaddress inherits the global record default; display overrides are not record options.
+        AddTableEntry(new SavedAddressRow { Entry = entry });
         StatusText = "已添加到地址列表";
     }
 
@@ -430,10 +474,10 @@ public partial class MemorySearchViewModel : ObservableObject
             return;
         }
 
-        MemoryValueKind kind = SelectedValueType.Value == MemoryValueKind.AllTypes
+        MemoryValueKind kind = SelectedValueType.Value is MemoryValueKind.AllTypes or MemoryValueKind.Grouped
             ? MemoryValueKind.Int32
             : SelectedValueType.Value;
-        SavedAddresses.Add(new SavedAddressRow
+        AddTableEntry(new SavedAddressRow
         {
             Address = address,
             ValueKind = kind,
@@ -444,137 +488,96 @@ public partial class MemorySearchViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void ClearSavedAddresses()
+    private async Task ClearSavedAddressesAsync()
     {
-        SavedAddresses.Clear();
-        StatusText = "已清空地址列表";
+        try { ApplyTableSnapshot(await _addressTable.LoadAsync(new CheatTableDocument())); StatusText = "已清空地址表"; }
+        catch (MemoryRecordDestructionException exception) { ApplyTableSnapshot(await _addressTable.ReadValuesAsync()); StatusText = exception.Message; }
+        catch (Exception exception) { StatusText = exception.Message; }
     }
 
     [RelayCommand]
     private void OpenSelectedSavedAddress()
     {
-        if (SelectedSavedAddress is SavedAddressRow row)
+        if (SelectedSavedAddress is SavedAddressRow { CanNavigate: true } row)
         {
             _navigateToAddress(row.Address);
         }
     }
 
     [RelayCommand]
-    private void ToggleSelectedSavedAddressFrozen()
+    private async Task ToggleSelectedSavedAddressFrozenAsync()
     {
-        if (SelectedSavedAddress is SavedAddressRow row)
-        {
-            row.IsFrozen = !row.IsFrozen;
-            StatusText = row.IsFrozen ? "已冻结地址" : "已解冻地址";
-        }
+        if (SelectedSavedAddress is SavedAddressRow row) await SetSelectedRecordsActiveAsync(!row.IsFrozen);
     }
 
     [RelayCommand]
-    private void DeleteSelectedSavedAddress()
+    private async Task DeleteSelectedSavedAddressAsync()
     {
-        if (SelectedSavedAddress is not null)
+        var entries = SelectedAddressRows.Select(row => row.Entry).ToArray();
+        if (entries.Length == 0) return;
+        await FlushAddressSelectionAsync();
+        try
         {
-            SavedAddresses.Remove(SelectedSavedAddress);
-            SelectedSavedAddress = null;
-            StatusText = "已删除地址";
+            ApplyBatchResult(await _addressTable.RemoveManyAsync(entries), "删除");
         }
+        catch (MemoryRecordDestructionException exception) { ApplyTableSnapshot(await _addressTable.ReadValuesAsync()); StatusText = exception.Message; }
+        catch (Exception exception) { StatusText = exception.Message; }
     }
 
     [RelayCommand]
     private void CopySelectedSavedAddress()
     {
-        if (SelectedSavedAddress is SavedAddressRow row)
+        if (SelectedAddressRows.Count > 0)
         {
-            Clipboard.SetText(row.AddressText);
+            Clipboard.SetText(string.Join(Environment.NewLine, SelectedAddressRows.Select(row => row.AddressText)));
             StatusText = "已复制地址";
         }
     }
 
     [RelayCommand]
-    private void ImportAddressList()
+    private async Task ImportAddressListAsync()
     {
         OpenFileDialog dialog = new()
         {
-            Title = "导入地址列表",
-            Filter = "Cheat Engine 表格 (*.CT;*.ct;*.xml)|*.CT;*.ct;*.xml|所有文件 (*.*)|*.*",
+            Title = "导入 CE 地址表",
+            Filter = "Cheat Engine 表格 (*.CT;*.xml)|*.CT;*.xml|所有文件 (*.*)|*.*",
             CheckFileExists = true,
             Multiselect = false
         };
-        if (dialog.ShowDialog() != true)
-        {
-            return;
-        }
-
+        if (dialog.ShowDialog() != true) return;
         try
         {
-            IReadOnlyList<SavedAddressRowSource> rows =
-                SavedAddressTableCodec.Deserialize(
-                    File.ReadAllText(dialog.FileName),
-                    _session.Target.IsOpen ? _session.EnumerateModules() : []);
-            foreach (SavedAddressRowSource source in rows)
-            {
-                SavedAddresses.Add(new SavedAddressRow
-                {
-                    Address = source.Address,
-                    Description = source.Description,
-                    ValueKind = source.ValueKind,
-                    Value = source.Value,
-                    IsHexadecimal = source.IsHexadecimal,
-                    IsSigned = source.IsSigned
-                });
-            }
-
-            StatusText = $"已导入 {rows.Count:N0} 个地址";
+            await ImportTableXmlAsync(await File.ReadAllTextAsync(dialog.FileName, Encoding.UTF8));
         }
-        catch (Exception exception)
-        {
-            StatusText = exception.Message;
-        }
+        catch (Exception exception) { StatusText = exception.Message; }
     }
 
     [RelayCommand]
-    private void ExportAddressList()
+    private async Task ExportAddressListAsync()
     {
-        if (SavedAddresses.OfType<SavedAddressRow>().Any() == false)
-        {
-            StatusText = "地址列表为空";
-            return;
-        }
-
         SaveFileDialog dialog = new()
         {
-            Title = "导出地址列表",
+            Title = "导出 CE 地址表",
             Filter = "Cheat Engine 表格 (*.CT)|*.CT|XML 文件 (*.xml)|*.xml",
             DefaultExt = ".CT",
             AddExtension = true,
             FileName = "DogeDebugger.CT"
         };
-        if (dialog.ShowDialog() != true)
-        {
-            return;
-        }
-
+        if (dialog.ShowDialog() != true) return;
         try
         {
-            string xml = SavedAddressTableCodec.Serialize(
-                SavedAddresses
-                    .OfType<SavedAddressRow>()
-                    .Select(static row => new SavedAddressRowSource
-                    {
-                        Address = row.Address,
-                        Description = row.Description,
-                        ValueKind = row.ValueKind,
-                        Value = row.Value,
-                        IsHexadecimal = row.IsHexadecimal,
-                        IsSigned = row.IsSigned
-                    }));
-            File.WriteAllText(dialog.FileName, xml, new UTF8Encoding(false));
-            StatusText = $"已导出 {SavedAddresses.OfType<SavedAddressRow>().Count():N0} 个地址";
+            string xml = await ExportTableXmlAsync();
+            string temporary = dialog.FileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                await File.WriteAllTextAsync(temporary, xml, new UTF8Encoding(false));
+                File.Move(temporary, dialog.FileName, overwrite: true);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            int extended = CheatTableDocument.Parse(xml).EnumerateEntries().Count(entry => entry.IsString && entry.StringCodePage is not null);
+            StatusText = extended == 0 ? "地址表与元数据已保存" : $"已保存；{extended} 个条目使用扩展字符串编码，原版 CE 不会读取扩展编码元数据。";
         }
-        catch (Exception exception)
-        {
-            StatusText = exception.Message;
-        }
+        catch (Exception exception) { StatusText = exception.Message; }
     }
 
     [RelayCommand]
@@ -598,14 +601,19 @@ public partial class MemorySearchViewModel : ObservableObject
 
     public void RefreshTargetState()
     {
+        RefreshGroupPreview();
         OnPropertyChanged(nameof(ProcessOverlayVisibility));
         RefreshModuleList();
         FirstScanCommand.NotifyCanExecuteChanged();
         NextScanCommand.NotifyCanExecuteChanged();
+        PrimaryScanCommand.NotifyCanExecuteChanged();
     }
 
     public void CopyOptionsFrom(MemorySearchViewModel source)
     {
+        CopyBitOptionsFrom(source);
+        CustomScanTypes = source.CustomScanTypes; _registeredCustomTypes = source._registeredCustomTypes;
+        OnPropertyChanged(nameof(CustomScanTypes)); SelectedCustomScanType = source.SelectedCustomScanType;
         SelectedScanType = source.SelectedScanType;
         SelectedValueType = source.SelectedValueType;
         SearchValue = source.SearchValue;
@@ -631,6 +639,16 @@ public partial class MemorySearchViewModel : ObservableObject
         FastScanAlignmentValue = source.FastScanAlignmentValue;
         IsFastScanEnding = source.IsFastScanEnding;
         IsFastScanAligned = source.IsFastScanAligned;
+        FastScanParameter = source.FastScanParameter;
+        // Global preferences belong to the destination workspace. Duplicating
+        // an older search must not replace newly saved global selections.
+        if (_tableSettings is null)
+        {
+            SelectedNumericTypes = source.SelectedNumericTypes;
+            ScanAllCustom = source.ScanAllCustom;
+        }
+        FloatScanMode = source.FloatScanMode;
+        ScanPercentage = source.ScanPercentage;
         PauseWhileScanning = source.PauseWhileScanning;
         SelectedModule = source.SelectedModule;
     }
@@ -669,22 +687,17 @@ public partial class MemorySearchViewModel : ObservableObject
     public void AddAddressFromSource(SavedAddressRowSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        SavedAddresses.Add(new SavedAddressRow
-        {
-            Address = source.Address,
-            Description = source.Description,
-            ValueKind = source.ValueKind,
-            Value = source.Value,
-            IsHexadecimal = source.IsHexadecimal,
-            IsSigned = source.IsSigned
-        });
-        StatusText = "已添加地址";
+        AddTableEntry(new SavedAddressRow { Entry = SavedAddressTableCodec.FromSource(source) });
     }
 
     private bool CanFirstScan()
     {
         return _session.Target.IsOpen &&
                !IsScanning &&
+               !IsAllTypesSelectionInvalid &&
+               !IsGroupExpressionInvalid &&
+               !IsBitPatternInvalid &&
+               CanStartCustomScan &&
                IsByteArraySearchInputValid;
     }
 
@@ -693,6 +706,8 @@ public partial class MemorySearchViewModel : ObservableObject
         return _session.Target.IsOpen &&
                !IsScanning &&
                IsNextScanAvailable &&
+               !IsGroupExpressionInvalid &&
+               !IsBitPatternInvalid &&
                IsByteArraySearchInputValid;
     }
 
@@ -707,7 +722,7 @@ public partial class MemorySearchViewModel : ObservableObject
     }
 
     private bool IsByteArraySearchInputValid =>
-        !IsByteArrayType ||
+        !IsByteArrayType || !NeedsValue(SelectedScanType.Value) ||
         (!string.IsNullOrWhiteSpace(SearchValue) &&
          BytePattern.TryParse(SearchValue, out _, out _));
 
@@ -741,60 +756,31 @@ public partial class MemorySearchViewModel : ObservableObject
             : AllModulesDisplay;
     }
 
-    private void RefreshSavedAddressValues()
+    private async void RefreshSavedAddressValues()
     {
-        if (!_session.Target.IsOpen)
-        {
-            return;
-        }
-
-        foreach (SavedAddressRow row in SavedAddresses.OfType<SavedAddressRow>())
-        {
-            if (row.IsFrozen || row.ValueKind == MemoryValueKind.AllTypes)
-            {
-                continue;
-            }
-
-            int size = MemoryValueSample.SizeOf(row.ValueKind);
-            if (size <= 0)
-            {
-                continue;
-            }
-
-            try
-            {
-                byte[] bytes = _session.ReadBytes(row.Address, size);
-                if (MemoryValueSample.TryCreate(
-                        row.ValueKind,
-                        bytes,
-                        ignoreCase: false,
-                        out MemoryValueSample? sample) &&
-                    sample is not null)
-                {
-                    row.Value = sample.ToDisplayString();
-                }
-            }
-            catch
-            {
-                // The target can close or change protection while the timer runs.
-            }
-        }
+        if (_refreshingAddressTable) return;
+        _refreshingAddressTable = true;
+        try { ApplyTableSnapshot(await _addressTable.ReadValuesAsync()); }
+        catch (Exception exception) { StatusText = exception.Message; }
+        finally { _refreshingAddressTable = false; }
     }
 
     private bool TryBuildOptions(
         out MemoryValueScanOptions? options,
-        out string error)
+        out string error, bool refining = false)
     {
         options = null;
         error = string.Empty;
 
-        if (!TryParseAddress(StartAddress, out ulong startAddress))
+        ScanScope? scope = refining ? _scanScope : null;
+        ulong startAddress = scope?.Start ?? 0, endAddress = scope?.End ?? 0;
+        if (scope is null && !TryParseAddress(StartAddress, out startAddress))
         {
             error = "起始地址格式无效。";
             return false;
         }
 
-        if (!TryParseAddress(EndAddress, out ulong endAddress))
+        if (scope is null && !TryParseAddress(EndAddress, out endAddress))
         {
             error = "结束地址格式无效。";
             return false;
@@ -806,10 +792,18 @@ public partial class MemorySearchViewModel : ObservableObject
             return false;
         }
 
-        if (IsFastScanEnabled &&
-            FastScanAlignmentValue is not (1 or 2 or 4 or 8 or 16))
+        int alignment = scope?.Alignment ?? 1; string? suffix = scope?.Suffix;
+        if (scope is null && !IsGroupType && !TryFastScanFilter(out alignment, out suffix, out error)) return false;
+        if (IsGroupType)
         {
-            error = "快速扫描对齐值必须为 1、2、4、8 或 16。";
+            try { _ = GroupScanPattern.Parse(SearchValue, TargetPointerSize); }
+            catch (Exception exception) when (exception is FormatException or NotSupportedException or OverflowException)
+            { error = exception.Message; return false; }
+            alignment = 1; suffix = null;
+        }
+        if (scope is null && IsAllTypesSelectionInvalid)
+        {
+            error = "请至少选择一种参与扫描的数值类型。";
             return false;
         }
 
@@ -819,27 +813,27 @@ public partial class MemorySearchViewModel : ObservableObject
             return false;
         }
 
-        if (BitStart < 0 || BitLength < 0 || BitStart + BitLength > 64)
+        if (!IsBinaryType && (BitStart < 0 || BitLength < 0 || (long)BitStart + BitLength > 64))
         {
             error = "位起始和位长度必须在 0 到 64 位范围内。";
             return false;
         }
 
         MemoryScanType scanType = SelectedScanType.Value;
-        if (NeedsValue(scanType) && string.IsNullOrWhiteSpace(SearchValue))
+        if (NeedsValue(scanType) && !IsCustomStringScan && (IsStringType ? SearchValue.Length == 0 && !ZeroTerminate : string.IsNullOrWhiteSpace(SearchValue)))
         {
             error = "请输入扫描数值。";
             return false;
         }
 
-        if (scanType == MemoryScanType.ValueBetween &&
+        if (IsSecondValueEnabled &&
             string.IsNullOrWhiteSpace(SearchValueSecondary))
         {
             error = "请输入区间结束值。";
             return false;
         }
 
-        if (IsByteArrayType &&
+        if (IsByteArrayType && NeedsValue(scanType) &&
             !BytePattern.TryParse(
                 SearchValue,
                 out _,
@@ -857,15 +851,24 @@ public partial class MemorySearchViewModel : ObservableObject
         options = new MemoryValueScanOptions
         {
             Kind = SelectedValueType.Value,
+            ResultHexadecimal = IsByteArrayType || IsHexValue && CanUseHexInput,
+            CustomTypeName = IsCustomScanType ? CurrentCustomType?.Name ?? "" : "",
+            IncludedNumericTypes = scope is not null && _diskScan?.IsRawSnapshot != true ? scope.NumericTypes : SelectedNumericTypes,
+            IncludeCustomTypes = scope is not null && _diskScan?.IsRawSnapshot != true ? scope.CustomTypes : ScanAllCustom,
+            AlignAllTypesNaturally = scope?.NaturalAlignment ?? IsFastScanEnabled,
+            FloatMode = FloatScanMode,
+            Percentage = ScanPercentage && CanUsePercentage,
             Comparison = ToComparison(scanType),
-            Value = PrepareValue(SearchValue),
-            SecondValue = PrepareValue(SearchValueSecondary),
+            Value = IsGroupType || IsBinaryType || IsCustomStringScan || IsCustomFloatScan ? SearchValue : PrepareValue(SearchValue),
+            BinaryStringAsDecimal = BinaryStringAsDecimal,
+            SecondValue = IsCustomFloatScan ? SearchValueSecondary : PrepareValue(SearchValueSecondary),
             ModuleName = SelectedModule == AllModulesDisplay
                 ? null
                 : SelectedModule,
             StartAddress = startAddress,
             EndAddress = endAddress,
-            Alignment = IsFastScanEnabled ? FastScanAlignmentValue : 1,
+            Alignment = alignment,
+            AddressSuffix = suffix,
             SearchPrivateMemory = SearchPrivateMemory,
             SearchImageMemory = SearchImageMemory,
             SearchMappedMemory = IncludeMappedMemory,
@@ -875,7 +878,7 @@ public partial class MemorySearchViewModel : ObservableObject
             RequireExecutable = IsExecutable,
             RequireCopyOnWrite = IsCopyOnWrite,
             PauseWhileScanning = PauseWhileScanning,
-            IgnoreCase = IsStringType && IgnoreCase,
+            IgnoreCase = (IsStringType || IsCustomStringScan) && IgnoreCase,
             TextEncoding = textEncoding,
             IncludeAddressListStrings = IncludeAddressListStrings,
             ZeroTerminate = ZeroTerminate,
@@ -887,8 +890,9 @@ public partial class MemorySearchViewModel : ObservableObject
 
     private string PrepareValue(string value)
     {
+        if (IsStringType) return value;
         string normalized = NormalizeValue(value);
-        if (!IsHexValue ||
+        if (!IsHexValue || !CanUseHexInput ||
             IsStringType ||
             IsByteArrayType ||
             string.IsNullOrWhiteSpace(normalized) ||
@@ -902,13 +906,15 @@ public partial class MemorySearchViewModel : ObservableObject
 
     private void ApplyResult(MemoryValueScanResult result, bool firstScan)
     {
+        _resultSigned = _tableSettings?.Current.ShowValuesAsSigned ?? false;
+        InvalidateLiveScanValues(); _resultTargetIdentity = _session.Target.SessionIdentity;
         Results.Clear();
         IReadOnlyList<ModuleDescriptor> modules = _session.Target.IsOpen
             ? _session.EnumerateModules()
             : [];
         foreach (MemoryValueMatch match in result.Matches)
         {
-            match.DisplayAddress = FormatDisplayAddress(match.Address, modules);
+            match.DisplayAddress = FormatDisplayAddress(match.Address, modules) + match.BitAddressSuffix;
             Results.Add(match);
         }
 
@@ -918,10 +924,11 @@ public partial class MemorySearchViewModel : ObservableObject
         IsResultTruncated = result.Truncated;
         SelectedResult = Results.FirstOrDefault();
         StatusText = result.Truncated
-            ? $"已达到结果上限，显示 {ResultCount:N0} 项"
+            ? $"已达到扫描结果上限，仅保留 {ResultCount:N0} 项；再次扫描只筛选已保留项，请缩小地址范围。"
             : firstScan
                 ? $"首次扫描完成，共 {ResultCount:N0} 项"
                 : $"再次扫描完成，剩余 {ResultCount:N0} 项";
+        OnPropertyChanged(nameof(ResultStringEncodingText));
     }
 
     private static string FormatDisplayAddress(
@@ -980,33 +987,26 @@ public partial class MemorySearchViewModel : ObservableObject
         if (value.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
         {
             value = value[2..];
-            return ulong.TryParse(
-                value,
-                NumberStyles.AllowHexSpecifier,
-                CultureInfo.InvariantCulture,
-                out address);
         }
-
-        return ulong.TryParse(
-                   value,
-                   NumberStyles.Integer,
-                   CultureInfo.InvariantCulture,
-                   out address) ||
-               ulong.TryParse(
-                   value,
-                   NumberStyles.AllowHexSpecifier,
-                   CultureInfo.InvariantCulture,
-                   out address);
+        else if (value.StartsWith('$')) value = value[1..];
+        else if (value.StartsWith('#')) return ulong.TryParse(value[1..], NumberStyles.None, CultureInfo.InvariantCulture, out address);
+        return ulong.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out address);
     }
 
     partial void OnSelectedScanTypeChanged(ScanTypeOption value)
     {
         OnPropertyChanged(nameof(IsSearchValueEnabled));
         OnPropertyChanged(nameof(IsSecondValueEnabled));
+        OnPropertyChanged(nameof(CanUsePercentage));
+        if (!CanUsePercentage) ScanPercentage = false;
+        FirstScanCommand.NotifyCanExecuteChanged(); NextScanCommand.NotifyCanExecuteChanged(); PrimaryScanCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSelectedValueTypeChanged(ValueTypeOption value)
     {
+        if (value.Value == MemoryValueKind.Binary && !IsFastScanEnding) FastScanParameter = "1";
+        if (value.Value == MemoryValueKind.Custom && !IsFastScanEnding && SelectedCustomScanType is { } custom)
+            FastScanParameter = custom.PreferredAlignment.ToString("X", CultureInfo.InvariantCulture);
         if (value.Value == MemoryValueKind.ByteArray)
         {
             if (!_byteArrayOptionsSaved)
@@ -1034,6 +1034,12 @@ public partial class MemorySearchViewModel : ObservableObject
         OnPropertyChanged(nameof(IsStringType));
         OnPropertyChanged(nameof(IsByteArrayType));
         OnPropertyChanged(nameof(IsFloatType));
+        RefreshGroupPreview();
+        RefreshBitPreview();
+        OnPropertyChanged(nameof(IsAllTypes));
+        OnPropertyChanged(nameof(IsAllTypesSelectionInvalid));
+        NotifyCustomScanProperties();
+        RefreshScanChoices();
         OnPropertyChanged(nameof(IsCustomCodePage));
         OnPropertyChanged(nameof(IsCustomCodePageInvalid));
         OnPropertyChanged(nameof(IsMappedMemoryOptionVisible));
@@ -1042,13 +1048,17 @@ public partial class MemorySearchViewModel : ObservableObject
         OnPropertyChanged(nameof(ByteArrayPlaceholderVisibility));
         FirstScanCommand.NotifyCanExecuteChanged();
         NextScanCommand.NotifyCanExecuteChanged();
+        PrimaryScanCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSearchValueChanged(string value)
     {
+        RefreshGroupPreview();
+        RefreshBitPreview();
         OnPropertyChanged(nameof(ByteArrayPlaceholderVisibility));
         FirstScanCommand.NotifyCanExecuteChanged();
         NextScanCommand.NotifyCanExecuteChanged();
+        PrimaryScanCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSelectedStringEncodingChanged(StringEncodingOption value)
@@ -1070,6 +1080,11 @@ public partial class MemorySearchViewModel : ObservableObject
 
     partial void OnIsScanningChanged(bool value)
     {
+        OnPropertyChanged(nameof(IsGroupBuilderEnabled));
+        NotifyScanPages();
+        if (!value) ScanProgressText = "";
+        NotifyFastScanProperties();
+        OnPropertyChanged(nameof(IsValueTypeEditable));
         FirstScanCommand.NotifyCanExecuteChanged();
         NextScanCommand.NotifyCanExecuteChanged();
         CancelScanCommand.NotifyCanExecuteChanged();
@@ -1078,6 +1093,7 @@ public partial class MemorySearchViewModel : ObservableObject
 
     partial void OnIsNextScanAvailableChanged(bool value)
     {
+        RefreshScanChoices();
         NextScanCommand.NotifyCanExecuteChanged();
     }
 
@@ -1086,7 +1102,9 @@ public partial class MemorySearchViewModel : ObservableObject
         if (value)
         {
             IsFastScanEnding = false;
+            OnFastScanParameterChanged(FastScanParameter);
         }
+        NotifyFastScanProperties();
     }
 
     partial void OnIsFastScanEndingChanged(bool value)
@@ -1095,5 +1113,6 @@ public partial class MemorySearchViewModel : ObservableObject
         {
             IsFastScanAligned = false;
         }
+        NotifyFastScanProperties();
     }
 }

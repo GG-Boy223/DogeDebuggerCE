@@ -1,0 +1,27 @@
+<Window x:Class="DogeDebugger.UI.Views.Dialogs.TableLuaEditor"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="表 Lua 脚本" Width="900" Height="680" MinWidth="640" MinHeight="440" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Background="{DynamicResource WindowBackgroundBrush}"
+        FontFamily="{DynamicResource AppUiFontFamily}" FontSize="13" PreviewKeyDown="OnKeyDown" Closing="OnClosing">
+        <Grid Margin="20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="3*"/><RowDefinition Height="5"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,14">
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                <Button x:Name="RunButton" Content="执行 · F5" Click="OnRun" Padding="14,7"/>
+                <Button x:Name="StopButton" Content="停止" Click="OnStop" IsEnabled="False" Padding="14,7" Margin="8,0,0,0"/>
+                <Button x:Name="SaveButton" Content="保存到表 · Ctrl+S" Click="OnSave" Padding="14,7" Margin="8,0,0,0"/>
+            </StackPanel>
+            <StackPanel><TextBlock Text="表 Lua 脚本" FontSize="22" FontWeight="SemiBold"/>
+                <TextBlock Text="函数可供当前表的值和偏移表达式使用。" Margin="0,6,8,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/></StackPanel>
+        </DockPanel>
+        <TextBox x:Name="SourceBox" Grid.Row="1" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" Padding="12"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="表 Lua 脚本源码"/>
+        <GridSplitter Grid.Row="2" HorizontalAlignment="Stretch" Height="5" Background="{DynamicResource BorderBrush}"/>
+        <TextBox x:Name="OutputBox" Grid.Row="3" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" Padding="12"
+                 VerticalScrollBarVisibility="Auto" AutomationProperties.Name="脚本输出"/>
+        <DockPanel Grid.Row="4" Margin="0,12,0,0">
+            <Button Content="清空输出" DockPanel.Dock="Right" Click="OnClearOutput" Padding="10,5"/>
+            <Button x:Name="CustomTypeExampleButton" Content="插入自定义类型示例" DockPanel.Dock="Right" Click="OnCustomTypeExample" Padding="10,5" Margin="0,0,8,0"/>
+            <TextBlock x:Name="StatusText" Text="保存只更新表内脚本；点击执行时才运行。" Margin="0,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+        </DockPanel>
+    </Grid>
+</Window>

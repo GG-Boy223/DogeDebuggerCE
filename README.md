@@ -1,5 +1,9 @@
 # CE C# 版本功能与落地说明（zh-CN）
 
+当前非驱动功能的实现、验证命令与尚未完成的兼容范围见 [实现状态与验证记录](docs/IMPLEMENTATION-STATUS.zh-CN.md)。
+
+完整重构范围见 [CE 功能对照基线](docs/CE-REFACTOR-PLAN.zh-CN.md)，当前地址表推进细节见 [地址表检查表](docs/CE-MEMORY-RECORD-CHECKLIST.zh-CN.md)。
+
 ## 1. 定位
 
 本文档描述 Cheat Engine 功能语义在 DogeDebugger C#/.NET 10/WPF 架构中的落地方式。
@@ -97,11 +101,15 @@
 
 ## 7. 验证要求
 
+构建环境为 Visual Studio 2026（MSVC v145、Windows SDK、.NET 10）。`DogeDebugger.Native` 从仓库内固定的 Lua 源码构建宿主侧 `DogeLua.dll`，C# 项目会自动调用原生构建并将 DLL 与 Lua 许可证复制到输出目录。原生表达式组件的边界、来源与验证见 [动态偏移实现记录](docs/CE-DYNAMIC-OFFSETS.zh-CN.md)。
+
 每次改动后至少执行：
 
+以下命令在仓库根目录的 Visual Studio Developer PowerShell 中执行。
+
 ```powershell
-& 'D:\Microsoft Visual Studio2026\Community\MSBuild\Current\Bin\MSBuild.exe' `
-  'src\DogeDebugger.sln' /m /t:Build /p:Configuration=Release /p:Platform=x64 /v:minimal
+MSBuild.exe `
+  'DogeDebugger.sln' /m /t:Build /p:Configuration=Release /p:Platform=x64 /v:minimal
 ```
 
 运行验证必须覆盖：

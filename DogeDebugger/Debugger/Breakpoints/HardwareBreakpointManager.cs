@@ -5,7 +5,9 @@ namespace DogeDebugger.Debugger.Breakpoints;
 public sealed class HardwareBreakpointManager : IDisposable
 {
     private readonly ConcurrentDictionary<ulong, BreakpointEntry> _breakpoints = [];
+    private readonly object _gate = new();
     private bool _disposed;
+    internal Func<ulong, int, bool>? ValidateTarget { get; set; }
 
     public event Action<BreakpointEntry>? BreakpointChanged;
 
@@ -20,15 +22,14 @@ public sealed class HardwareBreakpointManager : IDisposable
     public bool Add(
         ulong address,
         BreakpointKind kind,
-        string? condition = null)
+        string? condition = null) => Add(address, kind, 1, condition);
+
+    public bool Add(ulong address, BreakpointKind kind, int size, string? condition = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (address == 0 || kind == BreakpointKind.Software)
-        {
-            return false;
-        }
-
-        if (_breakpoints.Count >= 4 && !_breakpoints.ContainsKey(address))
+        if (address == 0 || !Enum.IsDefined(kind) || kind == BreakpointKind.Software ||
+            size is not (1 or 2 or 4 or 8) || address % (uint)size != 0 ||
+            (kind == BreakpointKind.HardwareExecute && size != 1) || ValidateTarget?.Invoke(address, size) == false)
         {
             return false;
         }
@@ -37,13 +38,18 @@ public sealed class HardwareBreakpointManager : IDisposable
         {
             Address = address,
             Kind = kind,
+            Size = size,
             IsEnabled = true,
             IsArmed = true,
             Condition = condition?.Trim() ?? string.Empty
         };
-        if (!_breakpoints.TryAdd(address, entry))
+        lock (_gate)
         {
-            return false;
+            if (_breakpoints.Values.Count(static item => item.IsEnabled) >= 4 ||
+                !_breakpoints.TryAdd(address, entry))
+            {
+                return false;
+            }
         }
 
         BreakpointChanged?.Invoke(entry);
@@ -91,8 +97,16 @@ public sealed class HardwareBreakpointManager : IDisposable
             return false;
         }
 
-        entry.IsEnabled = true;
-        entry.IsArmed = true;
+        lock (_gate)
+        {
+            if (_breakpoints.Values.Count(static item => item.IsEnabled) >= 4)
+            {
+                return false;
+            }
+
+            entry.IsEnabled = true;
+            entry.IsArmed = true;
+        }
         BreakpointChanged?.Invoke(entry);
         Changed?.Invoke();
         return true;

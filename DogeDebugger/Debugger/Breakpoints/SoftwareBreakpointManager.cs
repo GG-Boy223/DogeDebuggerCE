@@ -233,14 +233,6 @@ public sealed class SoftwareBreakpointManager : IDisposable
             return true;
         }
 
-        ulong adjusted = exceptionAddress - 1;
-        if (adjusted != 0 &&
-            _breakpoints.TryGetValue(adjusted, out entry) &&
-            entry.IsEnabled)
-        {
-            return true;
-        }
-
         entry = null;
         return false;
     }
@@ -265,6 +257,16 @@ public sealed class SoftwareBreakpointManager : IDisposable
         }
     }
 
+    internal void Reset(bool restore)
+    {
+        if (restore)
+        {
+            RestoreAll();
+        }
+
+        _breakpoints.Clear();
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -279,6 +281,11 @@ public sealed class SoftwareBreakpointManager : IDisposable
 
     private bool TryWriteBreakpoint(BreakpointEntry entry)
     {
+        if (entry.IsArmed)
+        {
+            return true;
+        }
+
         if (!entry.HasOriginalByte)
         {
             Span<byte> original = stackalloc byte[1];
@@ -305,6 +312,11 @@ public sealed class SoftwareBreakpointManager : IDisposable
 
     private bool TryRestoreOriginal(BreakpointEntry entry)
     {
+        if (!entry.IsArmed)
+        {
+            return true;
+        }
+
         if (!entry.HasOriginalByte)
         {
             return false;
@@ -326,6 +338,6 @@ public sealed class SoftwareBreakpointManager : IDisposable
         NativeDebuggerMethods.FlushInstructionCache(
             _process.Handle,
             unchecked((IntPtr)(long)address),
-            UIntPtr.Zero);
+            new UIntPtr(1));
     }
 }

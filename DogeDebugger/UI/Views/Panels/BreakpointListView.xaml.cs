@@ -13,6 +13,14 @@ public partial class BreakpointListView : UserControl
         InitializeComponent();
     }
 
+    private void OnAddHardwareBreakpoint(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is MainViewModel viewModel)
+        {
+            new HardwareBreakpointDialog(viewModel) { Owner = Window.GetWindow(this) }.ShowDialog();
+        }
+    }
+
     private async void OnBreakpointGridDoubleClick(
         object sender,
         MouseButtonEventArgs eventArgs)

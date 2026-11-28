@@ -194,11 +194,13 @@ public sealed class PointerScanner
         PointerScanOptions options,
         CancellationToken cancellationToken)
     {
-        ulong minimum = options.AllowNegativeOffsets &&
-                        targetAddress > (ulong)options.MaximumOffset
+        ulong minimum = targetAddress > (ulong)options.MaximumOffset
             ? targetAddress - (ulong)options.MaximumOffset
+            : 0;
+        ulong maximum = options.AllowNegativeOffsets
+            ? targetAddress > ulong.MaxValue - (uint)options.MaximumOffset
+                ? ulong.MaxValue : targetAddress + (uint)options.MaximumOffset
             : targetAddress;
-        ulong maximum = targetAddress + (ulong)options.MaximumOffset;
         int pointerSize = process.Is64Bit ? sizeof(ulong) : sizeof(uint);
         List<PointerCandidate> candidates = [];
         ulong scanned = 0;
@@ -218,20 +220,19 @@ public sealed class PointerScanner
             while (address + (ulong)pointerSize <= end)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                int requested = checked((int)Math.Min(
-                    (ulong)ChunkSize,
-                    end - address));
+                MemoryScanWindow window = MemoryScanWindow.Create(end - address, ChunkSize, pointerSize);
                 int read = process.ReadBytesPartial(
                     address,
-                    buffer.AsSpan(0, requested + pointerSize - 1));
+                    buffer.AsSpan(0, window.ReadLength));
                 if (read < pointerSize)
                 {
                     break;
                 }
 
                 scanned += (ulong)read;
-                int lastOffset = read - pointerSize;
-                for (int offset = 0; offset <= lastOffset; offset += options.Alignment)
+                int candidateCount = window.CandidateCount(read, pointerSize);
+                for (int offset = MemoryScanWindow.AlignmentOffset(address, options.Alignment);
+                     offset < candidateCount; offset += options.Alignment)
                 {
                     ulong value = process.Is64Bit
                         ? BitConverter.ToUInt64(buffer, offset)
@@ -250,14 +251,7 @@ public sealed class PointerScanner
                     }
                 }
 
-                if (read < requested)
-                {
-                    address += (ulong)Math.Max(read, pointerSize);
-                }
-                else
-                {
-                    address += (ulong)Math.Max(1, requested - pointerSize + 1);
-                }
+                address += (uint)window.Advance(read, pointerSize);
             }
         }
 
@@ -290,7 +284,7 @@ public sealed class PointerScanner
             current = module.BaseAddress + chain.ModuleOffset;
         }
 
-        for (int index = chain.Offsets.Count - 1; index >= 0; index--)
+        for (int index = 0; index < chain.Offsets.Count; index++)
         {
             if (!TryReadPointer(process, current, out ulong pointer) ||
                 pointer == 0)
@@ -350,8 +344,7 @@ public sealed class PointerScanner
 
     private static ulong AlignUp(ulong value, int alignment)
     {
-        ulong mask = (ulong)alignment - 1;
-        return (value + mask) & ~mask;
+        return value + (uint)MemoryScanWindow.AlignmentOffset(value, alignment);
     }
 
     private sealed record PointerFrontier(

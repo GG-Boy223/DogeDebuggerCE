@@ -305,6 +305,7 @@ public partial class MainViewModel : ObservableObject
         PluginRuntime pluginRuntime)
     {
         _session = session;
+        ExtendedRegisters = new ExtendedRegistersViewModel(session.Debugger);
         _settings = settings;
         _mcpServer = mcpServer;
         _pluginRuntime = pluginRuntime;
@@ -331,7 +332,7 @@ public partial class MainViewModel : ObservableObject
         PdbRoot = _settings.Current.SourceDebugging.PdbRoot;
         MemorySearchWorkspace = new MemorySearchWorkspaceViewModel(
             session,
-            address => _ = ShowAddressAsync(address));
+            address => _ = ShowAddressAsync(address), settings);
         RttiPanel = new RttiViewModel(session);
         MonoPanel = new MonoExplorerViewModel(
             session,
@@ -353,6 +354,7 @@ public partial class MainViewModel : ObservableObject
     }
 
     internal SettingsStore Settings => _settings;
+    public ExtendedRegistersViewModel ExtendedRegisters { get; }
 
     public DebuggerSession Session => _session;
 
@@ -794,6 +796,18 @@ public partial class MainViewModel : ObservableObject
         _session.HardwareBreakpoints.Find(address)?.Condition ??
         string.Empty;
 
+    public MemoryBreakpointManager MemoryBreakpoints => _session.Debugger.MemoryBreakpoints;
+
+    public bool BreakOnFirstChanceExceptions
+    {
+        get => _session.Debugger.BreakOnFirstChanceExceptions;
+        set
+        {
+            _session.Debugger.BreakOnFirstChanceExceptions = value;
+            OnPropertyChanged();
+        }
+    }
+
     public bool AddHardwareBreakpoint(
         BreakpointKind kind,
         string? condition = null)
@@ -1195,11 +1209,19 @@ public partial class MainViewModel : ObservableObject
     public bool AddHardwareBreakpointAtAddress(
         ulong address,
         BreakpointKind kind,
-        string? condition = null)
+        string? condition = null) => AddHardwareBreakpointAtAddress(address, kind, 1, condition);
+
+    public bool AddHardwareBreakpointAtAddress(ulong address, BreakpointKind kind, int size, string? condition = null)
     {
-        if (!_session.HardwareBreakpoints.Add(address, kind, condition))
+        if (!_session.Debugger.IsDebugging)
         {
-            StatusText = "无法设置硬件断点（最多 4 个，或地址无效）。";
+            StatusText = "请先附加调试器。";
+            return false;
+        }
+        if ((!IsTarget64Bit && (size > 4 || address > uint.MaxValue)) ||
+            !_session.HardwareBreakpoints.Add(address, kind, size, condition))
+        {
+            StatusText = "无法设置硬件断点：请检查地址对齐、目标位数、重复地址及 4 个活动槽位限制。";
             return false;
         }
 
@@ -2361,6 +2383,12 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    [RelayCommand(CanExecute = nameof(CanDetach))]
+    private async Task TerminateAsync()
+    {
+        await ExecuteDebuggerCommandAsync(_session.Debugger.TerminateAsync).ConfigureAwait(true);
+    }
+
     [RelayCommand(CanExecute = nameof(CanPassException))]
     private async Task PassExceptionAsync()
     {
@@ -2370,7 +2398,7 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
-        await ExecuteDebuggerCommandAsync(_session.Debugger.ContinueAsync).ConfigureAwait(true);
+        await ExecuteDebuggerCommandAsync(_session.Debugger.PassExceptionAsync).ConfigureAwait(true);
     }
 
     [RelayCommand(CanExecute = nameof(CanRunToCursor))]
@@ -2417,7 +2445,16 @@ public partial class MainViewModel : ObservableObject
         {
             if (_session.Debugger.IsDebugging)
             {
-                await _session.Debugger.DetachAsync(CancellationToken.None).ConfigureAwait(true);
+                if (!_session.Debugger.WasLaunched)
+                {
+                    StatusText = "当前进程来自附加，请使用启动调试选择要重新启动的程序。";
+                    return;
+                }
+                if (!await _session.Debugger.TerminateAsync().ConfigureAwait(true))
+                {
+                    StatusText = "无法终止之前启动的目标。";
+                    return;
+                }
             }
 
             bool launched = await _session.LaunchAsync(LaunchCommandLine).ConfigureAwait(true);
@@ -2969,7 +3006,8 @@ public partial class MainViewModel : ObservableObject
 
     private bool CanDetach() => _session.Debugger.IsDebugging;
 
-    private bool CanPassException() => LastPauseReason == DebuggerPauseReason.Exception;
+    private bool CanPassException() =>
+        _session.Debugger.IsPaused && LastPauseReason == DebuggerPauseReason.Exception;
 
     private bool CanRunToCursor() =>
         _session.Debugger.IsDebugging &&
@@ -2994,6 +3032,7 @@ public partial class MainViewModel : ObservableObject
         StepOverCommand.NotifyCanExecuteChanged();
         StepOutCommand.NotifyCanExecuteChanged();
         DetachCommand.NotifyCanExecuteChanged();
+        TerminateCommand.NotifyCanExecuteChanged();
         PassExceptionCommand.NotifyCanExecuteChanged();
         RunToCursorCommand.NotifyCanExecuteChanged();
         RestartCommand.NotifyCanExecuteChanged();
@@ -3073,6 +3112,7 @@ public partial class MainViewModel : ObservableObject
         DebuggerStateText = $"Paused: {args.Reason}";
         AppendLog($"暂停：{args.Reason} @ 0x{args.Registers.InstructionPointer:X}");
         RefreshRegisters(args.Registers);
+        ExtendedRegisters.Refresh();
         _lastPauseRegisters = args.Registers;
         _lastPauseThreadId = args.Event.ThreadId;
         SourceDebugPanel.OnPaused(
@@ -3092,6 +3132,8 @@ public partial class MainViewModel : ObservableObject
 
         if (!args.IsPaused)
         {
+            if (args.IsDebugging) ExtendedRegisters.Invalidate();
+            else ExtendedRegisters.Clear();
             LastPauseReason = null;
         }
 
@@ -3332,6 +3374,7 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(StatusLabelText));
         OnPropertyChanged(nameof(StatusDescriptionText));
         MemorySearchWorkspace.ResetAll();
+        ExtendedRegisters.Clear();
         MemorySearchWorkspace.RefreshTargetState();
         RttiPanel.OnTargetChanged();
         MonoPanel.OnTargetChanged();
@@ -3343,7 +3386,20 @@ public partial class MainViewModel : ObservableObject
         NotifyDebuggerCommandStates();
         if (_session.Target.IsOpen)
         {
-            _ = InitializeDefaultDisassemblyAsync();
+            if (_session.Debugger.IsPaused)
+            {
+                _lastPauseRegisters = _session.Debugger.GetCurrentRegisters();
+                _lastPauseThreadId = _session.Debugger.CurrentThreadId;
+                RefreshRegisters(_lastPauseRegisters);
+                ExtendedRegisters.Refresh();
+                RebuildCallStack();
+                SourceDebugPanel.OnPaused(_lastPauseRegisters.InstructionPointer, _lastPauseThreadId);
+                _ = ShowAddressAsync(_lastPauseRegisters.InstructionPointer);
+            }
+            else
+            {
+                _ = InitializeDefaultDisassemblyAsync();
+            }
         }
         else
         {
@@ -3375,7 +3431,10 @@ public partial class MainViewModel : ObservableObject
                 _autoAssemblerSymbolResolver);
             _callStackWalker = new CallStackWalker(
                 _session.Target,
-                _session.EnumerateModules);
+                _session.EnumerateModules)
+            {
+                PausedThreadProvider = () => _session.Debugger.IsPaused ? _session.Debugger.CurrentThreadId : 0
+            };
         }
         else
         {

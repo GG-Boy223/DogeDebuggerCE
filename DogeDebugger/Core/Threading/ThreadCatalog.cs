@@ -59,7 +59,7 @@ public sealed class ThreadCatalog
                     {
                         if (description != IntPtr.Zero)
                         {
-                            NativeMethods.CloseHandle(description);
+                            NativeMethods.LocalFree(description);
                         }
                     }
                 }

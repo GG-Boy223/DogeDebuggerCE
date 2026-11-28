@@ -55,6 +55,7 @@ public sealed class CallStackWalker
 
     private readonly ITargetProcess _process;
     private readonly Func<IReadOnlyList<ModuleDescriptor>> _moduleProvider;
+    public Func<uint>? PausedThreadProvider { get; init; }
 
     public CallStackWalker(
         ITargetProcess process,
@@ -106,6 +107,17 @@ public sealed class CallStackWalker
         ulong referenceAddress,
         string referenceLabel)
     {
+        uint threadId = PausedThreadProvider?.Invoke() ?? 0;
+        if (threadId != 0)
+        {
+            IReadOnlyList<NativeStackFrame> nativeFrames = NativeStackUnwinder.Walk(_process, threadId);
+            if (nativeFrames.Count > 0)
+            {
+                return nativeFrames.Select((frame, index) => CreateTraceFrame(index,
+                    frame.InstructionPointer, frame.StackPointer, referenceAddress, referenceLabel)).ToList();
+            }
+        }
+
         List<CallStackFrame> frames =
         [
             CreateTraceFrame(0, registers.InstructionPointer, registers.StackPointer, referenceAddress, referenceLabel)

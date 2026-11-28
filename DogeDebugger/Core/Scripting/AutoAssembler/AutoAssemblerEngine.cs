@@ -24,6 +24,8 @@ public sealed class AutoAssemblerEngine
     private readonly AutoAssemblerSymbolResolver _resolver;
     private readonly MemoryRegionCatalog _regions = new(new ModuleCatalog());
     private readonly List<string> _log = [];
+    private readonly List<(ulong Address, byte[] Bytes)> _writeJournal = [];
+    private readonly List<ulong> _newAllocations = [];
 
     public AutoAssemblerEngine(
         TargetProcess target,
@@ -42,6 +44,8 @@ public sealed class AutoAssemblerEngine
     public AutoAssemblerResult Execute(string script, bool enable)
     {
         _log.Clear();
+        _writeJournal.Clear();
+        _newAllocations.Clear();
         try
         {
             AutoAssemblerCompileContext context = Compile(script, enable, validateOnly: false);
@@ -58,6 +62,8 @@ public sealed class AutoAssemblerEngine
             {
                 ActiveSession = null;
             }
+            _writeJournal.Clear();
+            _newAllocations.Clear();
 
             return new AutoAssemblerResult
             {
@@ -68,6 +74,7 @@ public sealed class AutoAssemblerEngine
         }
         catch (AutoAssemblerException exception)
         {
+            RollBackWrites();
             return new AutoAssemblerResult
             {
                 Success = false,
@@ -78,6 +85,7 @@ public sealed class AutoAssemblerEngine
         }
         catch (Exception exception)
         {
+            RollBackWrites();
             return new AutoAssemblerResult
             {
                 Success = false,
@@ -230,7 +238,7 @@ public sealed class AutoAssemblerEngine
                     rawText);
             }
 
-            if (!TryParseSizeNumber(arguments[1], out long sizeValue) || sizeValue <= 0)
+            if (!TryParseSizeNumber(arguments[1], out long sizeValue) || sizeValue <= 0 || sizeValue > int.MaxValue)
             {
                 throw new AutoAssemblerException(
                     $"'{arguments[1]}' 不是有效的大小",
@@ -732,6 +740,7 @@ public sealed class AutoAssemblerEngine
             }
 
             context.AllocatedAddresses[request.Name] = address;
+            _newAllocations.Add(address);
             newState.Allocations.Add(new AutoAssemblerAllocation
             {
                 Name = request.Name,
@@ -740,7 +749,11 @@ public sealed class AutoAssemblerEngine
             });
         }
 
-        // 2. Free deallocations resolved against the previous enable state.
+        // 4. Resolve label addresses, then assemble and write.
+        ResolveLabelAddresses(context, disableState);
+        AssembleAndWrite(context, disableState);
+
+        // Deallocation is deferred until all original code has been restored.
         if (context.DeallocateAll)
         {
             if (disableState is not null)
@@ -767,7 +780,7 @@ public sealed class AutoAssemblerEngine
             }
         }
 
-        // 3. Unregister symbols.
+        // Unregister symbols only after the write pass succeeds.
         if (context.UnregisterAll)
         {
             foreach (string name in _resolver.Symbols.Keys.ToArray())
@@ -783,9 +796,6 @@ public sealed class AutoAssemblerEngine
             }
         }
 
-        // 4. Resolve label addresses, then assemble and write.
-        ResolveLabelAddresses(context, disableState);
-        AssembleAndWrite(context, disableState);
 
         // 5. Register symbols announced by the script.
         foreach (string name in context.RegisteredSymbols)
@@ -945,9 +955,7 @@ public sealed class AutoAssemblerEngine
 
             if (currentAddress == 0)
             {
-                _log.Add(
-                    $"[{index}] SKIP (currentAddress==0): raw='{rawText}' sub='{substituted}'");
-                continue;
+                throw new AutoAssemblerException("写入前必须指定有效的目标地址或已分配的标签。", line.LineNumber, rawText);
             }
 
             if (IsCall(substituted, "readmem"))
@@ -987,17 +995,8 @@ public sealed class AutoAssemblerEngine
             }
             catch (Exception exception)
             {
-                InstructionSnapshot? snapshot = DecodeOne(currentAddress, is64Bit);
-                if (snapshot is null)
-                {
-                    throw new AutoAssemblerException(
-                        $"汇编失败: {exception.Message}",
-                        line.LineNumber,
-                        rawText);
-                }
-
-                WriteBytes(currentAddress, snapshot.Bytes, rawText);
-                currentAddress += (ulong)snapshot.Bytes.Length;
+                throw new AutoAssemblerException(
+                    $"汇编失败: {exception.Message}", line.LineNumber, rawText);
             }
         }
     }
@@ -1093,10 +1092,9 @@ public sealed class AutoAssemblerEngine
             WriteBytes(currentAddress, encoded, line.Text);
             currentAddress += (ulong)encoded.Length;
         }
-        catch
+        catch (Exception exception)
         {
-            WriteBytes(currentAddress, snapshot.Bytes, line.Text);
-            currentAddress += (ulong)snapshot.Bytes.Length;
+            throw new AutoAssemblerException($"重汇编失败: {exception.Message}", line.LineNumber, line.Text);
         }
     }
 
@@ -1108,6 +1106,10 @@ public sealed class AutoAssemblerEngine
             return;
         }
 
+        byte[] original = _target.ReadBytes(address, bytes.Length);
+        if (original.Length != bytes.Length)
+            throw new AutoAssemblerException($"无法保存写入前的原始字节: 0x{address:X}", -1, sourceLine);
+        _writeJournal.Add((address, original));
         if (!_target.TryWriteBytes(address, bytes))
         {
             _log.Add(
@@ -1121,6 +1123,23 @@ public sealed class AutoAssemblerEngine
         _log.Add($"  WriteBytes: OK at 0x{address:X} len={bytes.Length}");
     }
 
+    private void RollBackWrites()
+    {
+        for (int index = _writeJournal.Count - 1; index >= 0; index--)
+        {
+            var write = _writeJournal[index];
+            bool restored = _target.TryWriteBytes(write.Address, write.Bytes);
+            _log.Add($"Rollback 0x{write.Address:X}: {(restored ? "restored" : "FAILED")}");
+        }
+        foreach (ulong address in _newAllocations)
+        {
+            bool freed = _target.FreeMemory(address);
+            _log.Add($"Rollback allocation 0x{address:X}: {(freed ? "released" : "FAILED")}");
+        }
+        _writeJournal.Clear();
+        _newAllocations.Clear();
+    }
+
     private void DefineLabel(
         AutoAssemblerCompileContext context,
         string rawName,
@@ -1132,6 +1151,14 @@ public sealed class AutoAssemblerEngine
         {
             currentAddress = allocationAddress;
             MarkLabelDefined(context, rawName, currentAddress);
+            return;
+        }
+
+        AutoAssemblerAllocation? previousAllocation = disableState?.Allocations.FirstOrDefault(
+            allocation => string.Equals(allocation.Name, rawName, StringComparison.OrdinalIgnoreCase));
+        if (previousAllocation is not null || _resolver.TryResolve(rawName, out _))
+        {
+            currentAddress = previousAllocation?.Address ?? _resolver.Resolve(rawName);
             return;
         }
 
@@ -1427,7 +1454,7 @@ public sealed class AutoAssemblerEngine
             return false;
         }
 
-        string body = text[3..].Trim();
+        string body = trimmed[3..].Trim();
         if (elementSize == 1 && body.Length >= 2 && body[0] == '\'' && body[^1] == '\'')
         {
             bytes = Encoding.ASCII.GetBytes(body[1..^1]);

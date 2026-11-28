@@ -96,7 +96,7 @@ internal static class AutoAssemblerTextAssembler
 
         WrittenBytes writer = new();
         Encoder encoder = Encoder.Create(is64Bit ? 64 : 32, writer);
-        encoder.Encode(ref instruction, address);
+        encoder.Encode(in instruction, address);
         return writer.ToArray();
     }
 

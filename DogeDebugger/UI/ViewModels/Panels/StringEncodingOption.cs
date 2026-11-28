@@ -1,4 +1,5 @@
 using System.Text;
+using DogeDebugger.Core.Search;
 
 namespace DogeDebugger.UI.ViewModels.Panels;
 
@@ -17,7 +18,8 @@ public enum StringEncodingKind
     Gb18030,
     Latin1,
     Windows1252,
-    Custom
+    Custom,
+    SystemAnsi
 }
 
 public sealed record StringEncodingOption(
@@ -35,33 +37,24 @@ public static class StringEncodingCatalog
         StringEncodingKind kind,
         int customCodePage)
     {
-        return kind switch
+        int codePage = kind switch
         {
-            StringEncodingKind.Utf8 => Encoding.UTF8,
-            StringEncodingKind.Gbk => Encoding.GetEncoding(936),
-            StringEncodingKind.Ascii => Encoding.ASCII,
-            StringEncodingKind.Utf16 => Encoding.Unicode,
-            StringEncodingKind.Big5 => Encoding.GetEncoding(950),
-            StringEncodingKind.Utf16BigEndian => Encoding.BigEndianUnicode,
-            StringEncodingKind.Utf32 => Encoding.UTF32,
-            StringEncodingKind.Utf32BigEndian => new UTF32Encoding(
-                bigEndian: true,
-                byteOrderMark: true),
-            StringEncodingKind.ShiftJis => Encoding.GetEncoding(932),
-            StringEncodingKind.EucKr => Encoding.GetEncoding(51949),
-            StringEncodingKind.Gb18030 => Encoding.GetEncoding(54936),
-            StringEncodingKind.Latin1 => Encoding.Latin1,
-            StringEncodingKind.Windows1252 => Encoding.GetEncoding(1252),
-            StringEncodingKind.Custom => Encoding.GetEncoding(customCodePage),
-            _ => Encoding.UTF8
+            StringEncodingKind.Utf8 => 65001, StringEncodingKind.Gbk => 936, StringEncodingKind.Ascii => 20127,
+            StringEncodingKind.Utf16 => 1200, StringEncodingKind.Big5 => 950, StringEncodingKind.Utf16BigEndian => 1201,
+            StringEncodingKind.Utf32 => 12000, StringEncodingKind.Utf32BigEndian => 12001, StringEncodingKind.ShiftJis => 932,
+            StringEncodingKind.EucKr => 51949, StringEncodingKind.Gb18030 => 54936, StringEncodingKind.Latin1 => 28591,
+            StringEncodingKind.Windows1252 => 1252, StringEncodingKind.Custom => customCodePage,
+            StringEncodingKind.SystemAnsi => MemoryStringFormat.SystemCodePage,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
+        return new MemoryStringFormat(codePage, false).GetEncoding();
     }
 
     public static bool IsValidCodePage(int codePage)
     {
         try
         {
-            _ = Encoding.GetEncoding(codePage);
+            _ = new MemoryStringFormat(codePage, false).GetEncoding();
             return true;
         }
         catch (ArgumentException)
@@ -73,4 +66,19 @@ public static class StringEncodingCatalog
             return false;
         }
     }
+
+    public static IReadOnlyList<StringEncodingOption> Options { get; } =
+    [
+        new("UTF-8", StringEncodingKind.Utf8), new("UTF-16 LE", StringEncodingKind.Utf16),
+        new("UTF-16 BE", StringEncodingKind.Utf16BigEndian), new("UTF-32 LE", StringEncodingKind.Utf32),
+        new("UTF-32 BE", StringEncodingKind.Utf32BigEndian), new("系统代码页", StringEncodingKind.SystemAnsi),
+        new("ASCII", StringEncodingKind.Ascii), new("GBK (简体中文)", StringEncodingKind.Gbk),
+        new("GB18030", StringEncodingKind.Gb18030), new("BIG5 (繁体中文)", StringEncodingKind.Big5),
+        new("Shift-JIS (日文)", StringEncodingKind.ShiftJis), new("EUC-KR (韩文)", StringEncodingKind.EucKr),
+        new("Latin-1 (ISO-8859-1)", StringEncodingKind.Latin1), new("Windows-1252", StringEncodingKind.Windows1252),
+        new("自定义代码页…", StringEncodingKind.Custom)
+    ];
+    public static StringEncodingKind KindForCodePage(int codePage) => Options
+        .FirstOrDefault(option => option.Value is not (StringEncodingKind.Custom or StringEncodingKind.SystemAnsi) &&
+            Resolve(option.Value, 936).CodePage == codePage)?.Value ?? StringEncodingKind.Custom;
 }

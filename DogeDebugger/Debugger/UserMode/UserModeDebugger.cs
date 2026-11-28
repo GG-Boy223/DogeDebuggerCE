@@ -8,10 +8,15 @@ using DogeDebugger.Debugger.Breakpoints;
 
 namespace DogeDebugger.Debugger.UserMode;
 
-public sealed class UserModeDebugger : IAsyncDisposable
+public sealed partial class UserModeDebugger : IAsyncDisposable
 {
     private const uint ExceptionBreakpoint = 0x80000003;
     private const uint ExceptionSingleStep = 0x80000004;
+    private const uint Wow64Breakpoint = 0x4000001F;
+    private const uint Wow64SingleStep = 0x4000001E;
+
+    private static bool IsBreakpointException(uint code) => code is ExceptionBreakpoint or Wow64Breakpoint;
+    private static bool IsSingleStepException(uint code) => code is ExceptionSingleStep or Wow64SingleStep;
     private const uint ContextI386 = 0x00010000;
     private const uint ContextControl = 0x00000001;
     private const uint ContextInteger = 0x00000002;
@@ -26,18 +31,27 @@ public sealed class UserModeDebugger : IAsyncDisposable
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private Task? _eventLoop;
-    private bool _attached;
-    private bool _paused;
+    private volatile bool _attached;
+    private volatile bool _paused;
     private bool _expectInitialAttachBreakpoint;
     private bool _breakRequested;
     private bool _disposed;
     private uint _currentThreadId;
+    private long _pauseId;
     private ulong _currentInstructionPointer;
-    private PostBreakpointAction _postBreakpointAction;
-    private ulong _pendingStepTarget;
-    private ulong _pendingReturnAddress;
+    private sealed record BreakpointContinuation(PostBreakpointAction Action, ulong Target, ulong StackPointer);
+    private readonly Dictionary<uint, BreakpointContinuation> _breakpointContinuations = [];
+    private uint _steppingOwner;
+    private ulong _pendingStepStackPointer;
     private bool _suppressBreakpointWithSingleStep;
-    private ulong? _temporarilySuppressedHardwareAddress;
+    private int _eventLoopThreadId;
+    private bool _processExited;
+    private ulong _launchEntryPoint;
+    private bool _launchAtEntry;
+    private uint _guardStepThreadId;
+    private NativeDebuggerMethods.DebugEvent? _pendingEvent;
+    private readonly Dictionary<uint, DebugThreadHandle> _suspendedPeers = [];
+    private readonly Dictionary<uint, BreakpointEntry[]> _hardwareSlots = [];
 
     public UserModeDebugger(TargetProcess target)
     {
@@ -51,8 +65,13 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 AllowSynchronousContinuations = false
             });
         Breakpoints = new SoftwareBreakpointManager(target);
-        HardwareBreakpoints = new HardwareBreakpointManager();
-        HardwareBreakpoints.Changed += ApplyHardwareBreakpoints;
+        HardwareBreakpoints = new HardwareBreakpointManager
+        {
+            ValidateTarget = (address, size) => _attached &&
+                (_target.Is64Bit || (address <= uint.MaxValue && size <= 4))
+        };
+        MemoryBreakpoints = new MemoryBreakpointManager(target, ExecutePausedMutation);
+        HardwareBreakpoints.Changed += ScheduleHardwareBreakpoints;
     }
 
     public TargetProcess Target => _target;
@@ -60,6 +79,9 @@ public sealed class UserModeDebugger : IAsyncDisposable
     public SoftwareBreakpointManager Breakpoints { get; }
 
     public HardwareBreakpointManager HardwareBreakpoints { get; }
+    public MemoryBreakpointManager MemoryBreakpoints { get; }
+    public bool BreakOnFirstChanceExceptions { get; set; } = true;
+    public bool WasLaunched { get; private set; }
 
     public bool IsDebugging => _attached;
 
@@ -82,7 +104,8 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
     public bool SetCurrentInstructionPointer(ulong instructionPointer)
     {
-        if (!_attached || !_paused || _currentThreadId == 0 || instructionPointer == 0)
+        if (!_attached || !_paused || _currentThreadId == 0 || instructionPointer == 0 ||
+            (!_target.Is64Bit && instructionPointer > uint.MaxValue))
         {
             return false;
         }
@@ -104,7 +127,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
     public bool SetRegisterValue(string name, ulong value)
     {
         if (!_attached || !_paused || _currentThreadId == 0 ||
-            string.IsNullOrWhiteSpace(name))
+            string.IsNullOrWhiteSpace(name) || (!_target.Is64Bit && value > uint.MaxValue))
         {
             return false;
         }
@@ -161,6 +184,9 @@ public sealed class UserModeDebugger : IAsyncDisposable
                     case "R13": context.R13 = value; break;
                     case "R14": context.R14 = value; break;
                     case "R15": context.R15 = value; break;
+                    case "EFLAGS":
+                    case "RFLAGS":
+                    case "FLAGS": context.EFlags = (uint)(value & 0x00240FD5) | 2; break;
                     default: return false;
                 }
 
@@ -195,6 +221,8 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 case "EDI": context.Edi = checked((uint)value); break;
                 case "EBP": context.Ebp = checked((uint)value); break;
                 case "ESP": context.Esp = checked((uint)value); break;
+                case "EFLAGS":
+                case "FLAGS": context.EFlags = (uint)(value & 0x00240FD5) | 2; break;
                 default: return false;
             }
 
@@ -226,7 +254,12 @@ public sealed class UserModeDebugger : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        if (_attached)
+        if (_attached || _eventLoop is { IsCompleted: false })
+        {
+            return false;
+        }
+
+        if (processId <= 0 || (_target.IsOpen && _target.ProcessId != processId))
         {
             return false;
         }
@@ -271,7 +304,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
     {
         ThrowIfDisposed();
         ArgumentException.ThrowIfNullOrWhiteSpace(commandLine);
-        if (_attached)
+        if (_attached || _eventLoop is { IsCompleted: false })
         {
             return false;
         }
@@ -306,6 +339,9 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
     private async Task AttachLoopAsync(int processId, CancellationToken cancellationToken)
     {
+        WasLaunched = false;
+        _launchAtEntry = false;
+        _launchEntryPoint = 0;
         try
         {
             if (!NativeDebuggerMethods.DebugActiveProcess(checked((uint)processId)))
@@ -334,6 +370,8 @@ public sealed class UserModeDebugger : IAsyncDisposable
         string? workingDirectory,
         CancellationToken cancellationToken)
     {
+        _launchAtEntry = true;
+        _launchEntryPoint = 0;
         NativeDebuggerMethods.StartupInfo startupInfo = new()
         {
             Size = Marshal.SizeOf<NativeDebuggerMethods.StartupInfo>()
@@ -359,8 +397,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
         try
         {
             int processId = checked((int)processInformation.ProcessId);
-            string name = System.IO.Path.GetFileNameWithoutExtension(
-                commandLine.Split(' ', 2)[0]);
+            string name = string.Empty;
             if (!_target.OpenFromHandle(
                     processId,
                     name,
@@ -373,11 +410,15 @@ public sealed class UserModeDebugger : IAsyncDisposable
             }
 
             NativeDebuggerMethods.CloseHandle(processInformation.Thread);
+            processInformation.Thread = IntPtr.Zero;
+            processInformation.Process = IntPtr.Zero; // ownership transferred to TargetProcess
+            NativeDebuggerMethods.DebugSetProcessKillOnExit(false);
             _expectInitialAttachBreakpoint = true;
             _target.MarkDebuggerAttached();
             _attached = true;
             Diagnostic?.Invoke(
                 $"CreateProcess: pid={processId}, tid={processInformation.ThreadId}, debug={_attached}");
+            WasLaunched = true;
             RaiseStateChanged();
             await EventLoopAsync(cancellationToken);
         }
@@ -393,6 +434,9 @@ public sealed class UserModeDebugger : IAsyncDisposable
     public Task<bool> ContinueAsync(CancellationToken cancellationToken = default) =>
         SendCommandAsync(DebuggerCommandKind.Continue, cancellationToken);
 
+    public Task<bool> PassExceptionAsync(CancellationToken cancellationToken = default) =>
+        SendCommandAsync(DebuggerCommandKind.PassException, cancellationToken);
+
     public Task<bool> BreakAsync(CancellationToken cancellationToken = default) =>
         SendCommandAsync(DebuggerCommandKind.Break, cancellationToken);
 
@@ -405,6 +449,13 @@ public sealed class UserModeDebugger : IAsyncDisposable
     public Task<bool> StepOutAsync(CancellationToken cancellationToken = default) =>
         SendCommandAsync(DebuggerCommandKind.StepOut, cancellationToken);
 
+    public async Task<bool> TerminateAsync(CancellationToken cancellationToken = default)
+    {
+        bool terminated = await SendCommandAsync(DebuggerCommandKind.Terminate, cancellationToken).ConfigureAwait(false);
+        if (terminated && _eventLoop is not null) await _eventLoop.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return terminated;
+    }
+
     public async Task DetachAsync(CancellationToken cancellationToken = default)
     {
         if (!_attached)
@@ -412,11 +463,30 @@ public sealed class UserModeDebugger : IAsyncDisposable
             return;
         }
 
+        if (!_paused)
+        {
+            TaskCompletionSource<bool> paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnPause(object? sender, DebuggerPausedEventArgs args) => paused.TrySetResult(true);
+            Paused += OnPause;
+            try
+            {
+                if (!_paused && await BreakAsync(cancellationToken).ConfigureAwait(false))
+                    await Task.WhenAny(paused.Task, _eventLoop!).WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally { Paused -= OnPause; }
+            if (!_attached) return;
+        }
+
         bool detached = await SendCommandAsync(DebuggerCommandKind.Detach, cancellationToken)
             .ConfigureAwait(false);
         if (!detached && _attached)
         {
-            await StopEventLoopAsync().ConfigureAwait(false);
+            throw new Win32Exception("The debugger could not safely detach from the target.");
+        }
+
+        if (_eventLoop is not null)
+        {
+            await _eventLoop.ConfigureAwait(false);
         }
     }
 
@@ -428,8 +498,9 @@ public sealed class UserModeDebugger : IAsyncDisposable
         }
 
         await DetachAsync(CancellationToken.None).ConfigureAwait(false);
+        if (_eventLoop is not null) await _eventLoop.ConfigureAwait(false);
         Breakpoints.Dispose();
-        HardwareBreakpoints.Changed -= ApplyHardwareBreakpoints;
+        HardwareBreakpoints.Changed -= ScheduleHardwareBreakpoints;
         HardwareBreakpoints.Dispose();
         _shutdown.Cancel();
         _shutdown.Dispose();
@@ -451,6 +522,12 @@ public sealed class UserModeDebugger : IAsyncDisposable
             TaskCreationOptions.RunContinuationsAsynchronously);
         DebuggerCommand command = new(kind, completion);
         await _commands.Writer.WriteAsync(command, cancellationToken).ConfigureAwait(false);
+        Task finished = await Task.WhenAny(completion.Task, _eventLoop!).WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (finished != completion.Task)
+        {
+            return false;
+        }
         return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -493,6 +570,8 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
     private async Task EventLoopAsync(CancellationToken cancellationToken)
     {
+        _eventLoopThreadId = Environment.CurrentManagedThreadId;
+        _processExited = false;
         try
         {
             while (!cancellationToken.IsCancellationRequested && _attached)
@@ -502,7 +581,12 @@ public sealed class UserModeDebugger : IAsyncDisposable
                     await HandleRunningCommandAsync(runningCommand, cancellationToken);
                 }
 
-                if (!NativeDebuggerMethods.WaitForDebugEvent(
+                if (!_attached)
+                {
+                    break;
+                }
+
+                if (!NativeDebuggerMethods.WaitForDebugEventEx(
                         out NativeDebuggerMethods.DebugEvent debugEvent,
                         milliseconds: 50))
                 {
@@ -519,6 +603,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
                 Diagnostic?.Invoke(
                     $"DebugEvent: code={(uint)debugEvent.Code}, pid={debugEvent.ProcessId}, tid={debugEvent.ThreadId}");
+                _pendingEvent = debugEvent;
                 DebuggerEventRecord record = CreateEventRecord(debugEvent);
                 DebugEventReceived?.Invoke(this, new DebuggerEventEventArgs { Event = record });
 
@@ -536,15 +621,14 @@ public sealed class UserModeDebugger : IAsyncDisposable
                     if (_suppressBreakpointWithSingleStep)
                     {
                         _suppressBreakpointWithSingleStep = false;
-                        SetTrapFlag(debugEvent.ThreadId, enabled: true);
-                        _postBreakpointAction = PostBreakpointAction.Continue;
+                        BeginBreakpointContinuation(debugEvent.ThreadId, PostBreakpointAction.Continue);
                     }
                     else
                     {
-                        Breakpoints.ArmAll();
+                        RearmSoftwareBreakpoints();
                     }
 
-                    if (!NativeDebuggerMethods.ContinueDebugEvent(
+                    if (!ContinueDebugEvent(
                             debugEvent.ProcessId,
                             debugEvent.ThreadId,
                             continueStatus))
@@ -557,13 +641,13 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
                 if (shouldPause)
                 {
+                    Interlocked.Increment(ref _pauseId);
                     _paused = true;
                     _currentThreadId = debugEvent.ThreadId;
-                    _currentInstructionPointer = record.Address;
-                    RaiseStateChanged();
-                    SignalFirstPause();
-
                     RegisterSnapshot registers = GetRegisters(debugEvent.ThreadId);
+                    _currentInstructionPointer = registers.InstructionPointer;
+                    RaiseStateChanged();
+
                     Paused?.Invoke(
                         this,
                         new DebuggerPausedEventArgs
@@ -572,6 +656,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
                             Event = record,
                             Registers = registers
                         });
+                    SignalFirstPause();
 
                     bool continued = await WaitForPausedCommandAsync(
                             debugEvent,
@@ -587,13 +672,19 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 }
                 else
                 {
-                    if (!NativeDebuggerMethods.ContinueDebugEvent(
+                    if (!ContinueDebugEvent(
                             debugEvent.ProcessId,
                             debugEvent.ThreadId,
                             continueStatus))
                     {
                         return;
                     }
+                }
+
+                if (debugEvent.Code == NativeDebuggerMethods.DebugEventCode.ExitProcess)
+                {
+                    _processExited = true;
+                    break;
                 }
             }
         }
@@ -602,10 +693,40 @@ public sealed class UserModeDebugger : IAsyncDisposable
         }
         finally
         {
+            foreach (uint thread in _breakpointContinuations.Keys) SetTrapFlag(thread, enabled: false);
+            _breakpointContinuations.Clear(); _steppingOwner = 0;
+            ResumePeerThreads();
+            MemoryBreakpoints.Reset(restore: !_processExited && _target.IsOpen);
+            Breakpoints.Reset(restore: !_processExited && _target.IsOpen);
+            HardwareBreakpoints.Clear();
+            if (_attached && !_processExited)
+            {
+                if (_pendingEvent is { } pendingEvent)
+                {
+                    SetTrapFlag(pendingEvent.ThreadId, enabled: false);
+                    uint code = pendingEvent.Union.Exception.ExceptionRecord.ExceptionCode;
+                    uint status = pendingEvent.Code != NativeDebuggerMethods.DebugEventCode.Exception ||
+                        IsBreakpointException(code) || IsSingleStepException(code) || _guardStepThreadId != 0
+                            ? NativeDebuggerMethods.DbContinue : NativeDebuggerMethods.DbExceptionNotHandled;
+                    ContinueDebugEvent(pendingEvent.ProcessId, pendingEvent.ThreadId, status);
+                }
+                NativeDebuggerMethods.DebugActiveProcessStop((uint)_target.ProcessId);
+            }
+            _guardStepThreadId = 0;
+            _hardwareSlots.Clear();
+            _currentThreadId = 0;
+            _currentInstructionPointer = 0;
+            _breakRequested = false;
+            _eventLoopThreadId = 0;
             _attached = false;
             _paused = false;
+            while (_commands.Reader.TryRead(out DebuggerCommand pending))
+            {
+                pending.Completion.TrySetResult(false);
+            }
             Diagnostic?.Invoke("Debug event loop exited.");
             _target.MarkDebuggerDetached();
+            if (_processExited) _target.Close();
             RaiseStateChanged();
         }
     }
@@ -618,6 +739,33 @@ public sealed class UserModeDebugger : IAsyncDisposable
         while (!cancellationToken.IsCancellationRequested)
         {
             DebuggerCommand command = await _commands.Reader.ReadAsync(cancellationToken);
+
+            if (command.Kind == DebuggerCommandKind.MutatePausedState)
+            {
+                try { command.Completion.TrySetResult(command.Mutation!()); }
+                catch (Exception exception) { command.Completion.TrySetException(exception); }
+                continue;
+            }
+
+            if (command.Kind == DebuggerCommandKind.Terminate)
+            {
+                bool terminated = TerminateTarget();
+                if (terminated)
+                {
+                    ContinueDebugEvent(debugEvent.ProcessId, debugEvent.ThreadId,
+                        NativeDebuggerMethods.DbContinue);
+                }
+                command.Completion.TrySetResult(terminated);
+                if (terminated) return true;
+                continue;
+            }
+
+            if (command.Kind == DebuggerCommandKind.ApplyHardwareBreakpoints)
+            {
+                ApplyHardwareBreakpoints();
+                command.Completion.TrySetResult(true);
+                continue;
+            }
 
             // Breaking an already-paused debuggee is a successful no-op; the
             // pending debug event must stay pending until a resume command.
@@ -633,6 +781,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 DebuggerCommandKind.Continue => TryBuildContinuePlan(
                     debugEvent,
                     out plan),
+                DebuggerCommandKind.PassException => TryBuildPassExceptionPlan(debugEvent, out plan),
                 DebuggerCommandKind.StepInto => TryBuildStepIntoPlan(
                     debugEvent,
                     out plan),
@@ -654,7 +803,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 command.Completion.TrySetResult(false);
             }
 
-            if (command.Kind == DebuggerCommandKind.Detach)
+            if (command.Kind == DebuggerCommandKind.Detach && handled)
             {
                 command.Completion.TrySetResult(handled);
                 return false;
@@ -666,7 +815,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
             }
 
             ApplyResumePlan(debugEvent, plan);
-            bool continued = NativeDebuggerMethods.ContinueDebugEvent(
+            bool continued = ContinueDebugEvent(
                 debugEvent.ProcessId,
                 debugEvent.ThreadId,
                 plan.ContinueStatus);
@@ -676,7 +825,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 Diagnostic?.Invoke(
                     $"ContinueDebugEvent failed: error={error}; retry {attempt}/2");
                 Thread.Sleep(10 * attempt);
-                continued = NativeDebuggerMethods.ContinueDebugEvent(
+                continued = ContinueDebugEvent(
                     debugEvent.ProcessId,
                     debugEvent.ThreadId,
                     plan.ContinueStatus);
@@ -706,6 +855,17 @@ public sealed class UserModeDebugger : IAsyncDisposable
             ResumeMode.Continue,
             debugEvent.ThreadId);
         return true;
+    }
+
+    private static bool TryBuildPassExceptionPlan(
+        NativeDebuggerMethods.DebugEvent debugEvent,
+        out ResumePlan plan)
+    {
+        plan = new ResumePlan(NativeDebuggerMethods.DbExceptionNotHandled,
+            ResumeMode.Continue, debugEvent.ThreadId);
+        return debugEvent.Code == NativeDebuggerMethods.DebugEventCode.Exception &&
+               !IsSingleStepException(debugEvent.Union.Exception.ExceptionRecord.ExceptionCode) &&
+               !IsBreakpointException(debugEvent.Union.Exception.ExceptionRecord.ExceptionCode);
     }
 
     private bool TryBuildStepIntoPlan(
@@ -755,19 +915,10 @@ public sealed class UserModeDebugger : IAsyncDisposable
         out ResumePlan plan)
     {
         RegisterSnapshot registers = GetRegisters(debugEvent.ThreadId);
-        Span<byte> returnValue = stackalloc byte[sizeof(ulong)];
-        int size = _target.Is64Bit ? sizeof(ulong) : sizeof(uint);
-        if (!_target.TryReadBytes(registers.StackPointer, returnValue[..size]))
+        if (!NativeStackUnwinder.TryGetReturnAddress(_target, debugEvent.ThreadId,
+                out ulong returnAddress))
         {
-            plan = default;
-            return false;
-        }
-
-        ulong returnAddress = _target.Is64Bit
-            ? BitConverter.ToUInt64(returnValue)
-            : BitConverter.ToUInt32(returnValue);
-        if (returnAddress == 0)
-        {
+            Diagnostic?.Invoke("Step out requires a valid unwind frame; no return address was found.");
             plan = default;
             return false;
         }
@@ -785,17 +936,31 @@ public sealed class UserModeDebugger : IAsyncDisposable
         DebuggerCommand command,
         out ResumePlan plan)
     {
+        if (!MemoryBreakpoints.Reset(restore: true))
+        {
+            plan = default;
+            return false;
+        }
         Breakpoints.RestoreAll();
-        NativeDebuggerMethods.ContinueDebugEvent(
+        HardwareBreakpoints.Clear();
+        SetTrapFlag(debugEvent.ThreadId, enabled: false);
+        ClearBreakpointContinuations();
+        ResumePeerThreads();
+        plan = default;
+        if (!ContinueDebugEvent(
             debugEvent.ProcessId,
             debugEvent.ThreadId,
-            NativeDebuggerMethods.DbContinue);
-        NativeDebuggerMethods.DebugActiveProcessStop(debugEvent.ProcessId);
+            IsBreakpointException(debugEvent.Union.Exception.ExceptionRecord.ExceptionCode) ||
+            IsSingleStepException(debugEvent.Union.Exception.ExceptionRecord.ExceptionCode) || _guardStepThreadId != 0
+                ? NativeDebuggerMethods.DbContinue : NativeDebuggerMethods.DbExceptionNotHandled) ||
+            !NativeDebuggerMethods.DebugActiveProcessStop(debugEvent.ProcessId))
+        {
+            Diagnostic?.Invoke($"Detach failed: {Marshal.GetLastWin32Error()}");
+            return false;
+        }
         _attached = false;
         _paused = false;
         _target.MarkDebuggerDetached();
-        command.Completion.TrySetResult(true);
-        plan = default;
         return true;
     }
 
@@ -806,33 +971,32 @@ public sealed class UserModeDebugger : IAsyncDisposable
         SoftwareBreakpointManager manager = Breakpoints;
         bool atSoftwareBreakpoint =
             manager.Find(_currentInstructionPointer) is { IsEnabled: true, IsArmed: false };
+        atSoftwareBreakpoint |= _guardStepThreadId == debugEvent.ThreadId || _breakpointContinuations.Count > 0;
 
         if (plan.Mode == ResumeMode.Continue)
         {
             if (atSoftwareBreakpoint)
             {
-                SetTrapFlag(debugEvent.ThreadId, enabled: true);
-                _postBreakpointAction = PostBreakpointAction.Continue;
+                BeginBreakpointContinuation(debugEvent.ThreadId, PostBreakpointAction.Continue);
                 return;
             }
 
-            manager.ArmAll();
+            RearmSoftwareBreakpoints();
             return;
         }
 
-        _pendingStepTarget = plan.TargetAddress;
-        _pendingReturnAddress = plan.TargetAddress;
+        _pendingStepStackPointer = GetRegisters(debugEvent.ThreadId).StackPointer;
 
         if (atSoftwareBreakpoint)
         {
-            SetTrapFlag(debugEvent.ThreadId, enabled: true);
-            _postBreakpointAction = plan.Mode switch
+            var action = plan.Mode switch
             {
                 ResumeMode.StepInto => PostBreakpointAction.Pause,
                 ResumeMode.StepOverCall => PostBreakpointAction.StepOverCall,
                 ResumeMode.StepOutReturn => PostBreakpointAction.StepOut,
                 _ => PostBreakpointAction.Continue
             };
+            BeginBreakpointContinuation(debugEvent.ThreadId, action, plan.TargetAddress, _pendingStepStackPointer);
             return;
         }
 
@@ -844,7 +1008,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
             case ResumeMode.StepOverCall:
             case ResumeMode.StepOutReturn:
-                if (!Breakpoints.Add(plan.TargetAddress, temporary: true))
+                if (!AddStepBreakpoint(plan.TargetAddress, debugEvent.ThreadId, _pendingStepStackPointer))
                 {
                     SetTrapFlag(debugEvent.ThreadId, enabled: true);
                 }
@@ -864,8 +1028,12 @@ public sealed class UserModeDebugger : IAsyncDisposable
         {
             case NativeDebuggerMethods.DebugEventCode.CreateProcess:
                 CloseDebugEventHandle(debugEvent.Union.CreateProcess.File);
-                CloseDebugEventHandle(debugEvent.Union.CreateProcess.Thread);
                 _target.MarkDebuggerAttached();
+                if (_launchAtEntry)
+                {
+                    ulong entry = unchecked((ulong)debugEvent.Union.CreateProcess.StartAddress.ToInt64());
+                    if (entry != 0 && Breakpoints.Add(entry, temporary: true)) _launchEntryPoint = entry;
+                }
                 return false;
 
             case NativeDebuggerMethods.DebugEventCode.LoadDll:
@@ -874,13 +1042,19 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
             case NativeDebuggerMethods.DebugEventCode.CreateThread:
                 ApplyHardwareBreakpoints(debugEvent.ThreadId);
+                if (_steppingOwner != 0 && debugEvent.ThreadId != _steppingOwner) SuspendPeer(debugEvent.ThreadId);
                 return false;
 
             case NativeDebuggerMethods.DebugEventCode.Exception:
                 return HandleException(debugEvent, out pauseReason, out continueStatus);
 
             case NativeDebuggerMethods.DebugEventCode.ExitProcess:
+                _processExited = true;
+                return false;
             case NativeDebuggerMethods.DebugEventCode.ExitThread:
+                _hardwareSlots.Remove(debugEvent.ThreadId);
+                if (_suspendedPeers.Remove(debugEvent.ThreadId, out var exited)) exited.Dispose();
+                if (_breakpointContinuations.Remove(debugEvent.ThreadId)) AdvanceBreakpointContinuations();
                 return false;
 
             default:
@@ -898,8 +1072,40 @@ public sealed class UserModeDebugger : IAsyncDisposable
             debugEvent.Union.Exception.ExceptionRecord;
         ulong exceptionAddress = exception.ExceptionAddress;
 
-        if (exception.ExceptionCode == ExceptionBreakpoint)
+        if (exception.ExceptionCode == 0x80000001 && exception.NumberParameters >= 2)
         {
+            unsafe
+            {
+                if (MemoryBreakpoints.HandleGuard(exception.ExceptionInformation[1], exception.ExceptionInformation[0],
+                        exceptionAddress, debugEvent.ThreadId, out bool matched))
+                {
+                    _guardStepThreadId = debugEvent.ThreadId;
+                    SuspendPeerThreads(_steppingOwner != 0 ? _steppingOwner : debugEvent.ThreadId);
+                    SetTrapFlag(debugEvent.ThreadId, enabled: true);
+                    if (!matched && !_breakpointContinuations.ContainsKey(debugEvent.ThreadId))
+                    {
+                        BeginBreakpointContinuation(debugEvent.ThreadId, PostBreakpointAction.Continue);
+                    }
+                    pauseReason = DebuggerPauseReason.Breakpoint;
+                    return matched;
+                }
+            }
+        }
+
+        if (IsBreakpointException(exception.ExceptionCode))
+        {
+            // WOW64 has native-loader and 32-bit-loader startup breaks. Only
+            // the latter belongs to the context exposed by Wow64GetThreadContext.
+            if (!_target.Is64Bit && exceptionAddress > uint.MaxValue && _expectInitialAttachBreakpoint)
+            {
+                if (!_launchAtEntry)
+                {
+                    _expectInitialAttachBreakpoint = false;
+                    SignalFirstPause();
+                }
+                pauseReason = default;
+                return false;
+            }
             if (Breakpoints.HandleHit(exceptionAddress, out BreakpointEntry? breakpoint) &&
                 breakpoint is not null)
             {
@@ -916,9 +1122,19 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
                 if (breakpoint.IsTemporary)
                 {
+                    if (breakpoint.TemporaryThreadId != 0 &&
+                        (breakpoint.TemporaryThreadId != debugEvent.ThreadId ||
+                         GetRegisters(debugEvent.ThreadId).StackPointer < breakpoint.MinimumStackPointer))
+                    {
+                        BeginBreakpointContinuation(debugEvent.ThreadId, PostBreakpointAction.Continue);
+                        pauseReason = default;
+                        return false;
+                    }
                     Breakpoints.Remove(breakpoint.Address);
-                    Breakpoints.ArmAll();
-                    pauseReason = DebuggerPauseReason.SingleStep;
+                    RearmSoftwareBreakpoints();
+                    pauseReason = breakpoint.Address == _launchEntryPoint
+                        ? DebuggerPauseReason.EntryPoint : DebuggerPauseReason.SingleStep;
+                    if (breakpoint.Address == _launchEntryPoint) _launchEntryPoint = 0;
                     return true;
                 }
 
@@ -933,82 +1149,76 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 // user-visible pause. Release the attach waiter and continue
                 // so the UI can select the primary module entry point.
                 _expectInitialAttachBreakpoint = false;
-                SignalFirstPause();
-                return false;
+                if (!_launchAtEntry) SignalFirstPause();
+                return _launchAtEntry && _launchEntryPoint == 0;
             }
 
             if (_breakRequested)
             {
                 _breakRequested = false;
+                pauseReason = DebuggerPauseReason.UserBreak;
                 return true;
             }
 
-            // Thread-start breakpoints are generated for every new thread while
-            // a debugger is attached; only an explicit Break request or the
-            // initial attach breakpoint should stop the debuggee.
-            return false;
+            // An application INT3 / DebugBreak is a real stop, including those
+            // emitted by assertions. CREATE_THREAD events are handled separately.
+            return true;
         }
 
-        if (exception.ExceptionCode == ExceptionSingleStep)
+        if (IsSingleStepException(exception.ExceptionCode))
         {
             return HandleSingleStep(debugEvent, out pauseReason);
         }
 
         continueStatus = NativeDebuggerMethods.DbExceptionNotHandled;
         pauseReason = DebuggerPauseReason.Exception;
-        return true;
+        return debugEvent.Union.Exception.FirstChance == 0 || BreakOnFirstChanceExceptions;
     }
 
     private bool HandleSingleStep(
         NativeDebuggerMethods.DebugEvent debugEvent,
         out DebuggerPauseReason pauseReason)
     {
-        pauseReason = DebuggerPauseReason.SingleStep;
+        // DR6 must be consumed before any SetThreadContext call: writing a
+        // debug-register context may clear the CPU's breakpoint status.
+        bool hardwareHit = TryHandleHardwareBreakpoint(debugEvent.ThreadId, out bool suppressHardware);
         SetTrapFlag(debugEvent.ThreadId, enabled: false);
-
-        if (TryHandleHardwareBreakpoint(
-                debugEvent.ThreadId,
-                out bool suppressHardwareBreakpoint))
+        if (_guardStepThreadId == debugEvent.ThreadId)
         {
-            if (suppressHardwareBreakpoint)
+            _guardStepThreadId = 0;
+            if (!MemoryBreakpoints.Rearm())
             {
-                _postBreakpointAction = PostBreakpointAction.Continue;
-                return false;
+                Diagnostic?.Invoke("Could not rearm a page breakpoint; execution remains paused.");
+                ResumePeerThreads();
+                pauseReason = DebuggerPauseReason.Exception;
+                return true;
             }
+        }
+        pauseReason = hardwareHit ? DebuggerPauseReason.Breakpoint : DebuggerPauseReason.SingleStep;
 
-            pauseReason = DebuggerPauseReason.Breakpoint;
+        bool ownedStep = _breakpointContinuations.Remove(debugEvent.ThreadId, out var continuation);
+        PostBreakpointAction action = continuation?.Action ?? PostBreakpointAction.None;
+        if (ownedStep || _breakpointContinuations.Count == 0) AdvanceBreakpointContinuations();
+
+        if (hardwareHit && !suppressHardware)
+        {
             return true;
         }
 
-        if (_postBreakpointAction == PostBreakpointAction.Continue)
+        if (action is PostBreakpointAction.StepOverCall or PostBreakpointAction.StepOut)
         {
-            _postBreakpointAction = PostBreakpointAction.None;
-            if (_temporarilySuppressedHardwareAddress is not null)
+            ulong address = continuation!.Target;
+            if (address != 0 &&
+                AddStepBreakpoint(address, debugEvent.ThreadId, continuation.StackPointer))
             {
-                _temporarilySuppressedHardwareAddress = null;
-                ApplyHardwareBreakpoints();
-            }
-
-            Breakpoints.ArmAll();
-            return false;
-        }
-
-        if (_postBreakpointAction is PostBreakpointAction.StepOverCall or PostBreakpointAction.StepOut)
-        {
-            ulong target = _postBreakpointAction == PostBreakpointAction.StepOverCall
-                ? _pendingStepTarget
-                : _pendingReturnAddress;
-            _postBreakpointAction = PostBreakpointAction.None;
-            Breakpoints.ArmAll();
-            if (target != 0)
-            {
-                Breakpoints.Add(target, temporary: true);
                 return false;
             }
+
+            Diagnostic?.Invoke($"Could not install the step completion breakpoint at 0x{address:X}.");
+            return true;
         }
 
-        _postBreakpointAction = PostBreakpointAction.None;
-        return true;
+        return action != PostBreakpointAction.Continue && (!hardwareHit || !suppressHardware);
     }
 
     private async ValueTask<bool> ShouldSuppressBreakpointAsync(
@@ -1017,7 +1227,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         if (record.Kind != DebuggerEventKind.Exception ||
-            record.ExceptionCode != ExceptionBreakpoint)
+            !IsBreakpointException(record.ExceptionCode))
         {
             return false;
         }
@@ -1048,7 +1258,8 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
                 if (internalHandler(internalHit))
                 {
-                    return false;
+                    _suppressBreakpointWithSingleStep = true;
+                    return true;
                 }
             }
         }
@@ -1105,6 +1316,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
             {
                 if (await filter(request, cancellationToken))
                 {
+                    _suppressBreakpointWithSingleStep = breakpoint is not null;
                     return true;
                 }
             }
@@ -1127,6 +1339,13 @@ public sealed class UserModeDebugger : IAsyncDisposable
     {
         switch (command.Kind)
         {
+            case DebuggerCommandKind.Terminate:
+                command.Completion.TrySetResult(TerminateTarget());
+                break;
+            case DebuggerCommandKind.ApplyHardwareBreakpoints:
+                ApplyHardwareBreakpoints();
+                command.Completion.TrySetResult(true);
+                break;
             case DebuggerCommandKind.Break:
                 bool breakRequested = _target.IsOpen &&
                                       NativeDebuggerMethods.DebugBreakProcess(_target.Handle);
@@ -1141,7 +1360,15 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 break;
 
             case DebuggerCommandKind.Detach:
+                if (!MemoryBreakpoints.Reset(restore: true))
+                {
+                    command.Completion.TrySetResult(false);
+                    return;
+                }
                 Breakpoints.RestoreAll();
+                HardwareBreakpoints.Clear();
+                ClearBreakpointContinuations();
+                ResumePeerThreads();
                 if (!NativeDebuggerMethods.DebugActiveProcessStop(checked((uint)_target.ProcessId)))
                 {
                     command.Completion.TrySetResult(false);
@@ -1181,7 +1408,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 NativeDebuggerMethods.Context64 context = new()
                 {
                     ContextFlags = NativeDebuggerMethods.ContextAmd64 |
-                                   ContextControl
+                                   ContextControl | ContextInteger | ContextDebugRegisters
                 };
                 if (!NativeDebuggerMethods.GetThreadContext(
                         handle.DangerousGetHandle(),
@@ -1403,7 +1630,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
         try
         {
-            System.Diagnostics.Process process =
+            using System.Diagnostics.Process process =
                 System.Diagnostics.Process.GetProcessById(_target.ProcessId);
             foreach (System.Diagnostics.ProcessThread thread in process.Threads)
             {
@@ -1420,14 +1647,15 @@ public sealed class UserModeDebugger : IAsyncDisposable
     {
         BreakpointEntry[] active = HardwareBreakpoints.Entries
             .Where(static entry => entry.IsEnabled)
-            .Where(entry => entry.Address != _temporarilySuppressedHardwareAddress)
+            .Where(entry => _target.Is64Bit || (entry.Size <= 4 && entry.Address <= uint.MaxValue))
             .Take(4)
             .ToArray();
 
         using DebugThreadHandle handle = new(
             NativeDebuggerMethods.OpenThread(
                 NativeDebuggerMethods.ThreadGetContext |
-                NativeDebuggerMethods.ThreadSetContext,
+                NativeDebuggerMethods.ThreadSetContext |
+                NativeDebuggerMethods.ThreadSuspendResume,
                 inheritHandle: false,
                 threadId));
         if (handle.IsInvalid)
@@ -1435,53 +1663,73 @@ public sealed class UserModeDebugger : IAsyncDisposable
             return;
         }
 
-        if (_target.Is64Bit)
+        // Context reads/writes on running threads have undefined results. Keep
+        // our suspend count balanced even when a thread exits during the update.
+        if (NativeDebuggerMethods.SuspendThread(handle.DangerousGetHandle()) == uint.MaxValue)
         {
+            return;
+        }
+
+        try
+        {
+            if (_target.Is64Bit)
+            {
+                unsafe
+                {
+                    NativeDebuggerMethods.Context64 context = new()
+                    {
+                        ContextFlags = NativeDebuggerMethods.ContextAmd64 |
+                                       ContextControl |
+                                       ContextInteger |
+                                       ContextDebugRegisters
+                    };
+                    if (!NativeDebuggerMethods.GetThreadContext(
+                            handle.DangerousGetHandle(),
+                            &context))
+                    {
+                        return;
+                    }
+
+                    ApplyHardwareBreakpoints64(ref context, active);
+                    if (NativeDebuggerMethods.SetThreadContext(
+                        handle.DangerousGetHandle(),
+                        &context))
+                    {
+                        _hardwareSlots[threadId] = active;
+                    }
+                }
+
+                return;
+            }
+
             unsafe
             {
-                NativeDebuggerMethods.Context64 context = new()
+                NativeDebuggerMethods.Context32 context = new()
                 {
-                    ContextFlags = NativeDebuggerMethods.ContextAmd64 |
+                    ContextFlags = ContextI386 |
                                    ContextControl |
                                    ContextInteger |
                                    ContextDebugRegisters
                 };
-                if (!NativeDebuggerMethods.GetThreadContext(
+                if (!NativeDebuggerMethods.Wow64GetThreadContext(
                         handle.DangerousGetHandle(),
                         &context))
                 {
                     return;
                 }
 
-                ApplyHardwareBreakpoints64(ref context, active);
-                NativeDebuggerMethods.SetThreadContext(
-                    handle.DangerousGetHandle(),
-                    &context);
-            }
-
-            return;
-        }
-
-        unsafe
-        {
-            NativeDebuggerMethods.Context32 context = new()
-            {
-                ContextFlags = ContextI386 |
-                               ContextControl |
-                               ContextInteger |
-                               ContextDebugRegisters
-            };
-            if (!NativeDebuggerMethods.Wow64GetThreadContext(
+                ApplyHardwareBreakpoints32(ref context, active);
+                if (NativeDebuggerMethods.Wow64SetThreadContext(
                     handle.DangerousGetHandle(),
                     &context))
-            {
-                return;
+                {
+                    _hardwareSlots[threadId] = active;
+                }
             }
-
-            ApplyHardwareBreakpoints32(ref context, active);
-            NativeDebuggerMethods.Wow64SetThreadContext(
-                handle.DangerousGetHandle(),
-                &context);
+        }
+        finally
+        {
+            NativeDebuggerMethods.ResumeThread(handle.DangerousGetHandle());
         }
     }
 
@@ -1522,6 +1770,7 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 _ => 0u
             };
             dr7 |= (ulong)rw << (16 + (index * 4));
+            dr7 |= (ulong)EncodeHardwareLength(active[index].Size) << (18 + index * 4);
         }
 
         context.Dr7 = dr7;
@@ -1564,69 +1813,59 @@ public sealed class UserModeDebugger : IAsyncDisposable
                 _ => 0u
             };
             dr7 |= rw << (16 + (index * 4));
+            dr7 |= EncodeHardwareLength(active[index].Size) << (18 + index * 4);
         }
 
         context.Dr7 = dr7;
     }
 
-    private bool TryHandleHardwareBreakpoint(
-        uint threadId,
-        out bool suppressHardwareBreakpoint)
+    private bool TryHandleHardwareBreakpoint(uint threadId, out bool suppressHardwareBreakpoint)
     {
         suppressHardwareBreakpoint = false;
-        if (HardwareBreakpoints.Entries.Count == 0)
-        {
+        ulong status = ReadDebugStatus(threadId) & 0xFUL;
+        if (status == 0 || !_hardwareSlots.TryGetValue(threadId, out BreakpointEntry[]? slots))
             return false;
+
+        bool handled = false;
+        bool shouldPause = false;
+        bool needsResumeFlag = false;
+        RegisterSnapshot? registers = null;
+        for (int slot = 0; slot < slots.Length; slot++)
+        {
+            if ((status & (1UL << slot)) == 0) continue;
+            BreakpointEntry breakpoint = slots[slot];
+            handled = true;
+            HardwareBreakpoints.RecordHit(breakpoint.Address);
+            HardwareBreakpointHit?.Invoke(breakpoint, threadId);
+            needsResumeFlag |= breakpoint.Kind == BreakpointKind.HardwareExecute;
+            if (string.IsNullOrWhiteSpace(breakpoint.Condition))
+            {
+                shouldPause = true;
+                continue;
+            }
+
+            registers ??= GetRegisters(threadId);
+            BreakpointConditionResult condition = _breakpointConditionEvaluator.Evaluate(breakpoint, registers);
+            breakpoint.HasConditionError = condition.HasError;
+            if (condition.HasError)
+            {
+                Diagnostic?.Invoke($"Hardware breakpoint condition error @ 0x{breakpoint.Address:X}: {condition.ErrorMessage}");
+                shouldPause = true;
+            }
+            else if (condition.ShouldBreak)
+            {
+                shouldPause = true;
+            }
+            else
+            {
+                HardwareBreakpoints.RecordConditionMiss(breakpoint.Address);
+            }
         }
 
-        ulong dr6 = ReadDebugStatus(threadId);
-        if (dr6 == 0 || (dr6 & 0xFUL) == 0)
-        {
-            return false;
-        }
-
-        int slot = System.Numerics.BitOperations.TrailingZeroCount(dr6 & 0xFUL);
-        BreakpointEntry[] entries = HardwareBreakpoints.Entries.ToArray();
-        if (slot < 0 || slot >= entries.Length)
-        {
-            ClearDebugStatus(threadId);
-            return false;
-        }
-
-        BreakpointEntry breakpoint = entries[slot];
-        HardwareBreakpoints.RecordHit(breakpoint.Address);
-        HardwareBreakpointHit?.Invoke(breakpoint, threadId);
         ClearDebugStatus(threadId);
-        if (string.IsNullOrWhiteSpace(breakpoint.Condition))
-        {
-            return true;
-        }
-
-        BreakpointConditionResult condition =
-            _breakpointConditionEvaluator.Evaluate(
-                breakpoint,
-                GetRegisters(threadId));
-        if (!condition.HasError && condition.ShouldBreak)
-        {
-            return true;
-        }
-
-        if (condition.HasError)
-        {
-            Diagnostic?.Invoke(
-                $"Hardware breakpoint condition error @ 0x{breakpoint.Address:X}: " +
-                condition.ErrorMessage);
-        }
-        else
-        {
-            HardwareBreakpoints.RecordConditionMiss(breakpoint.Address);
-        }
-
-        _temporarilySuppressedHardwareAddress = breakpoint.Address;
-        ApplyHardwareBreakpoints();
-        SetTrapFlag(threadId, enabled: true);
-        suppressHardwareBreakpoint = true;
-        return true;
+        if (needsResumeFlag) SetResumeFlag(threadId);
+        suppressHardwareBreakpoint = handled && !shouldPause;
+        return handled;
     }
 
     private ulong ReadDebugStatus(uint threadId)
@@ -1875,6 +2114,10 @@ public sealed class UserModeDebugger : IAsyncDisposable
     private enum DebuggerCommandKind
     {
         Continue,
+        PassException,
+        ApplyHardwareBreakpoints,
+        MutatePausedState,
+        Terminate,
         Break,
         StepInto,
         StepOver,
@@ -1901,7 +2144,8 @@ public sealed class UserModeDebugger : IAsyncDisposable
 
     private readonly record struct DebuggerCommand(
         DebuggerCommandKind Kind,
-        TaskCompletionSource<bool> Completion);
+        TaskCompletionSource<bool> Completion,
+        Func<bool>? Mutation = null);
 
     private readonly record struct ResumePlan(
         uint ContinueStatus,

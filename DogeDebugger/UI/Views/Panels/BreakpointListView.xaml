@@ -16,6 +16,7 @@
                 BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal">
+                <Button Content="＋ 硬件断点" Click="OnAddHardwareBreakpoint" Padding="12,6" Margin="0,0,8,0" />
                 <ui:Button Appearance="Secondary"
                            FontSize="12"
                            Padding="8,4"
@@ -34,7 +35,7 @@
                   ItemsSource="{Binding Breakpoints}"
                   SelectedItem="{Binding SelectedBreakpoint}"
                   AutoGenerateColumns="False"
-                  IsReadOnly="False"
+                  IsReadOnly="True"
                   CanUserAddRows="False"
                   CanUserDeleteRows="False"
                   SelectionMode="Single"
@@ -55,7 +56,7 @@
                   ContextMenuOpening="OnBreakpointContextMenuOpening">
             <DataGrid.RowStyle>
                 <Style TargetType="DataGridRow">
-                    <Setter Property="Foreground" Value="#E4000000" />
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                     <Setter Property="Background" Value="Transparent" />
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding IsEnabled}" Value="False">
@@ -86,6 +87,7 @@
                 <DataGridTextColumn Header="地址"
                                     Binding="{Binding DisplayAddressText}"
                                     Width="200" />
+                <DataGridTextColumn Header="长度" Binding="{Binding SizeText}" Width="65" />
                 <DataGridTextColumn Header="模块"
                                     Binding="{Binding ModuleName}"
                                     Width="120" />
@@ -142,51 +144,18 @@
             <TextBlock FontSize="12"
                        FontWeight="SemiBold"
                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                       Text="MCP断点" />
+                       Text="硬件断点命中记录" />
         </Border>
 
-        <DataGrid Grid.Row="4"
-                  ItemsSource="{Binding Breakpoints}"
-                  AutoGenerateColumns="False"
-                  IsReadOnly="True"
-                  CanUserAddRows="False"
-                  CanUserDeleteRows="False"
-                  SelectionMode="Single"
-                  HeadersVisibility="Column"
-                  ColumnHeaderHeight="36"
-                  RowHeight="33"
-                  GridLinesVisibility="Horizontal"
-                  EnableRowVirtualization="True"
-                  VirtualizingPanel.IsVirtualizing="True"
-                  VirtualizingPanel.VirtualizationMode="Recycling"
-                  Background="Transparent"
-                  BorderThickness="0"
-                  FontFamily="Cascadia Code, Consolas, monospace"
-                  FontSize="12">
+        <DataGrid Grid.Row="4" ItemsSource="{Binding HardwareAccessRecords}" AutoGenerateColumns="False"
+                  IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None"
+                  EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                  Background="Transparent" BorderThickness="0" FontFamily="{DynamicResource AppCodeFontFamily}">
             <DataGrid.Columns>
-                <DataGridTextColumn Header="ID"
-                                    Binding="{Binding AddressText}"
-                                    Width="180" />
-                <DataGridTextColumn Header="目标"
-                                    Binding="{Binding AddressText}"
-                                    Width="180" />
-                <DataGridTextColumn Header="类型"
-                                    Binding="{Binding KindText}"
-                                    Width="110" />
-                <DataGridTextColumn Header="模式"
-                                    Width="120" />
-                <DataGridTextColumn Header="条件/过滤"
-                                    Binding="{Binding Condition}"
-                                    Width="220" />
-                <DataGridTextColumn Header="状态"
-                                    Binding="{Binding StateText}"
-                                    Width="90" />
-                <DataGridTextColumn Header="命中"
-                                    Binding="{Binding HitCount}"
-                                    Width="70" />
-                <DataGridTextColumn Header="备注"
-                                    Binding="{Binding Comment}"
-                                    Width="*" />
+                <DataGridTextColumn Header="时间" Binding="{Binding TimestampText}" Width="130" />
+                <DataGridTextColumn Header="监视地址" Binding="{Binding AddressText}" Width="180" />
+                <DataGridTextColumn Header="访问类型" Binding="{Binding KindText}" Width="130" />
+                <DataGridTextColumn Header="线程 ID" Binding="{Binding ThreadId}" Width="100" />
             </DataGrid.Columns>
         </DataGrid>
     </Grid>

@@ -1,0 +1,30 @@
+<Window x:Class="DogeDebugger.UI.Views.Dialogs.HotkeySoundEditor"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="热键声音" Width="640" Height="580" MinWidth="560" MinHeight="500" WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource WindowBackgroundBrush}" FontFamily="{DynamicResource AppUiFontFamily}" FontSize="13">
+    <Grid Margin="24">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,20"><TextBlock Text="热键声音" FontSize="24" FontWeight="SemiBold"/>
+            <TextBlock Text="分别设置激活与停用时的反馈。留空表示不播放。" Margin="0,8,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/></StackPanel>
+        <StackPanel Grid.Row="1">
+            <Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="220"/></Grid.ColumnDefinitions>
+                <TextBlock Text="激活 / 修改值" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <ComboBox x:Name="ActivateMode" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" Padding="8"/></Grid>
+            <TextBox x:Name="ActivateText" Height="70" AcceptsReturn="True" Padding="10" VerticalScrollBarVisibility="Auto"/>
+            <Grid Margin="0,22,0,8"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="220"/></Grid.ColumnDefinitions>
+                <TextBlock Text="停用" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <ComboBox x:Name="DeactivateMode" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" Padding="8"/></Grid>
+            <TextBox x:Name="DeactivateText" Height="70" AcceptsReturn="True" Padding="10" VerticalScrollBarVisibility="Auto"/>
+            <TextBlock Text="文件模式填写表内文件名，也可用 Activate / Deactivate 内置提示音。" Margin="0,16,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+            <TextBlock Text="朗读占位符：{MRDescription} 条目描述 · {Description} 热键描述 · {MRValue} 当前值 · {Value} 热键值" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
+        <Grid Grid.Row="2" Margin="0,18,0,0"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock x:Name="ErrorText" Foreground="#D13438" TextWrapping="Wrap" Margin="0,0,0,10"/>
+            <DockPanel Grid.Row="1"><StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                <Button x:Name="PreviewActivate" Content="试听激活" Click="OnPreviewActivate" Padding="12,8"/>
+                <Button x:Name="PreviewDeactivate" Content="试听停用" Click="OnPreviewDeactivate" Padding="12,8" Margin="6,0,0,0"/></StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button Content="取消" IsCancel="True" Padding="18,8"/>
+                    <Button Content="保存" Click="OnSave" IsDefault="True" Padding="18,8" Margin="8,0,0,0"/></StackPanel></DockPanel>
+        </Grid>
+    </Grid>
+</Window>

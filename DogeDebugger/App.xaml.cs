@@ -15,6 +15,7 @@ public partial class App : Application
     private McpServer? _mcpServer;
     private PluginRuntime? _pluginRuntime;
     private bool _shuttingDown;
+    private bool _closeReady;
 
     private async void OnStartup(object sender, StartupEventArgs eventArgs)
     {
@@ -53,6 +54,7 @@ public partial class App : Application
         window.AttachPluginRuntime(_pluginRuntime);
         window.RestoreWindowLayout(viewModel.Settings);
         MainWindow = window;
+        window.Closing += OnMainWindowClosing;
         window.Show();
         TraceStartup("main window shown");
 
@@ -129,5 +131,35 @@ public partial class App : Application
         }
 
         _settings?.Save();
+    }
+
+    private async void OnMainWindowClosing(object? sender, System.ComponentModel.CancelEventArgs args)
+    {
+        if (_closeReady || sender is not Window window) return;
+        args.Cancel = true;
+        if (_shuttingDown) return;
+        _shuttingDown = true;
+        window.IsEnabled = false;
+        try
+        {
+            if (window.DataContext is MainViewModel model)
+            {
+                await model.StopLuaCommand.ExecuteAsync(null);
+                await model.MemorySearchWorkspace.CloseAddressTablesAsync();
+            }
+            if (_mcpServer is not null) await _mcpServer.DisposeAsync();
+            if (_session is not null) await _session.CloseAsync();
+            if (_pluginRuntime is not null) await _pluginRuntime.DisposeAsync();
+            if (_session is not null) await _session.DisposeAsync();
+            _settings?.Save();
+            _closeReady = true;
+            window.Close();
+        }
+        catch (Exception exception)
+        {
+            _shuttingDown = false;
+            window.IsEnabled = true;
+            MessageBox.Show(window, exception.Message, "关闭调试会话失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 }

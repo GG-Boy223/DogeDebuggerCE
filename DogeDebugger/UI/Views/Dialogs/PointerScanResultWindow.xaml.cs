@@ -271,7 +271,7 @@ public partial class PointerScanResultWindow : Window
             ? sizeof(ulong)
             : sizeof(uint);
         Span<byte> buffer = stackalloc byte[sizeof(ulong)];
-        for (int index = chain.Offsets.Count - 1; index >= 0; index--)
+        for (int index = 0; index < chain.Offsets.Count; index++)
         {
             if (!_viewModel.Target.TryReadBytes(current, buffer[..pointerSize]))
             {
@@ -298,7 +298,7 @@ public partial class PointerScanResultWindow : Window
         string expression = string.IsNullOrWhiteSpace(chain.ModuleName)
             ? $"0x{chain.BaseAddress:X}"
             : $"\"{chain.ModuleName}\"+{chain.ModuleOffset:X}";
-        for (int index = chain.Offsets.Count - 1; index >= 0; index--)
+        for (int index = 0; index < chain.Offsets.Count; index++)
         {
             int offset = chain.Offsets[index];
             expression = offset >= 0
@@ -480,13 +480,16 @@ public partial class PointerScanResultWindow : Window
 
     private void AddToAddressList(PointerScanPageRow row)
     {
-        _viewModel.MemorySearchWorkspace.ActiveTab.SavedAddresses.Add(
-            new PointerScanAddressEntry
+        _viewModel.MemorySearchWorkspace.ActiveTab.AddAddressFromSource(
+            new SavedAddressRowSource
             {
-                Description = $"指针链 {row.BaseAddress}",
-                Address = row.PointerExpression,
-                Type = "8 Bytes",
-                Value = row.PointsTo
+                Address = 0,
+                TableEntry = new CheatTableEntry
+                {
+                    Description = $"指针链 {row.BaseAddress}",
+                    AddressExpression = row.PointerExpression,
+                    VariableType = "4 Bytes"
+                }
             });
         StatusText.Text = "已添加到地址列表";
     }

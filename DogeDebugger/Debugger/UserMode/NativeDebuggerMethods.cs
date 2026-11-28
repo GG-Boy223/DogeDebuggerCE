@@ -32,9 +32,19 @@ internal static class NativeDebuggerMethods
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool WaitForDebugEvent(
+    internal static extern bool WaitForDebugEventEx(
         out DebugEvent debugEvent,
         uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern uint SuspendThread(IntPtr threadHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern uint ResumeThread(IntPtr threadHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool TerminateProcess(IntPtr processHandle, uint exitCode);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -57,17 +67,37 @@ internal static class NativeDebuggerMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool CloseHandle(IntPtr handle);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", EntryPoint = "GetThreadContext", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern unsafe bool GetThreadContext(
+    private static extern unsafe bool GetThreadContextNative(
         IntPtr threadHandle,
         Context64* context);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", EntryPoint = "SetThreadContext", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern unsafe bool SetThreadContext(
+    private static extern unsafe bool SetThreadContextNative(
         IntPtr threadHandle,
         Context64* context);
+
+    // AMD64 CONTEXT requires 16-byte alignment; a managed local's address is
+    // not guaranteed to satisfy it on every JIT / build configuration.
+    internal static unsafe bool GetThreadContext(IntPtr threadHandle, Context64* context)
+    {
+        byte* storage = stackalloc byte[sizeof(Context64) + 15];
+        Context64* aligned = (Context64*)(((nuint)storage + 15) & ~(nuint)15);
+        *aligned = *context;
+        bool success = GetThreadContextNative(threadHandle, aligned);
+        if (success) *context = *aligned;
+        return success;
+    }
+
+    internal static unsafe bool SetThreadContext(IntPtr threadHandle, Context64* context)
+    {
+        byte* storage = stackalloc byte[sizeof(Context64) + 15];
+        Context64* aligned = (Context64*)(((nuint)storage + 15) & ~(nuint)15);
+        *aligned = *context;
+        return SetThreadContextNative(threadHandle, aligned);
+    }
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

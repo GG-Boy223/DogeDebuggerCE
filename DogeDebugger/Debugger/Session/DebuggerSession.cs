@@ -48,6 +48,7 @@ public sealed class DebuggerSession : IAsyncDisposable
         _stringScanner = new StringScanner(_regions);
         _signatureGenerator = new AobSignatureGenerator(_search);
         Target = new TargetProcess();
+        Target.Closed += HandleTargetClosed;
         Debugger = new UserModeDebugger(Target);
         InstructionAccessWatches = new InstructionAccessWatchManager(
             Target,
@@ -74,6 +75,7 @@ public sealed class DebuggerSession : IAsyncDisposable
     public RttiWorkspaceService RttiWorkspace => _rttiWorkspace;
 
     public event EventHandler? TargetChanged;
+    public event Func<ValueTask>? TargetClosing;
 
     public event EventHandler<DebuggerPausedEventArgs>? Paused;
 
@@ -333,6 +335,40 @@ public sealed class DebuggerSession : IAsyncDisposable
             () => _valueScanner.InitialScan(Target, options, cancellationToken));
     }
 
+    public MemoryScanGeneration ScanValuesToDisk(MemoryValueScanOptions options, DiskScanSettings? settings = null,
+        IProgress<MemoryScanProgress>? progress = null, CancellationToken token = default)
+        => RunDiskScan((target, identity) => _valueScanner.InitialDiskScan(target, options, identity, settings, progress, token), options.PauseWhileScanning);
+
+    public MemoryScanGeneration RefineDiskValues(MemoryScanGeneration previous, MemoryValueScanOptions options, DiskScanSettings? settings = null,
+        IProgress<MemoryScanProgress>? progress = null, CancellationToken token = default)
+        => RunDiskScan((target, identity) => _valueScanner.NextDiskScan(target, previous, options, identity, settings, progress, token), options.PauseWhileScanning);
+
+    public MemoryScanGeneration RefineDiskValuesAgainst(MemoryScanGeneration previous, MemoryScanGeneration reference, MemoryValueScanOptions options,
+        DiskScanSettings? settings = null, IProgress<MemoryScanProgress>? progress = null, CancellationToken token = default)
+        => RunDiskScan((target, identity) => _valueScanner.NextDiskScanAgainst(target, previous, reference, options, identity, settings, progress, token), options.PauseWhileScanning);
+
+    private MemoryScanGeneration RunDiskScan(Func<TargetProcess, Guid, MemoryScanGeneration> scan, bool pause)
+    {
+        EnsureOpen();
+        Guid identity = Target.SessionIdentity;
+        using TargetProcess owned = new();
+        if (!owned.Open(Target.ProcessId, Target.ProcessName, Target.FilePath) || identity != Target.SessionIdentity)
+            throw new InvalidOperationException("扫描目标已改变，无法取得本次扫描的独立进程句柄。");
+        bool suspended = false;
+        try
+        {
+            if (pause)
+            {
+                if (!owned.TrySuspendProcess(out int status)) throw new InvalidOperationException($"无法暂停扫描目标：0x{status:X8}");
+                suspended = true;
+            }
+            var result = scan(owned, identity);
+            if (!Target.IsOpen || Target.SessionIdentity != identity) { result.Dispose(); throw new InvalidOperationException("扫描期间目标已改变，结果未提交。"); }
+            return result;
+        }
+        finally { if (suspended) owned.TryResumeProcess(out _); }
+    }
+
     public MemoryValueScanResult RefineValues(
         IReadOnlyList<MemoryValueMatch> previous,
         MemoryValueScanOptions options,
@@ -511,27 +547,31 @@ public sealed class DebuggerSession : IAsyncDisposable
             return;
         }
 
-        _disposed = true;
         await CloseCoreAsync().ConfigureAwait(false);
+        _disposed = true;
         Debugger.Paused -= HandlePaused;
         Debugger.DebugEventReceived -= HandleDebugEventReceived;
         Debugger.StateChanged -= HandleStateChanged;
         InstructionAccessWatches.Dispose();
         await Debugger.DisposeAsync().ConfigureAwait(false);
         Target.Dispose();
+        Target.Closed -= HandleTargetClosed;
         _gate.Dispose();
         GC.SuppressFinalize(this);
     }
 
     private async Task CloseCoreAsync()
     {
+        if (TargetClosing is not null)
+            foreach (Func<ValueTask> cleanup in TargetClosing.GetInvocationList()) await cleanup().ConfigureAwait(false);
         await InstructionAccessWatches.StopAllAsync().ConfigureAwait(false);
         if (Debugger.IsDebugging)
         {
             await Debugger.DetachAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
-        Breakpoints.RestoreAll();
+        Breakpoints.Reset(restore: true);
+        HardwareBreakpoints.Clear();
         Target.Close();
     }
 
@@ -539,6 +579,8 @@ public sealed class DebuggerSession : IAsyncDisposable
     {
         Paused?.Invoke(this, args);
     }
+
+    private void HandleTargetClosed() => TargetChanged?.Invoke(this, EventArgs.Empty);
 
     private void HandleDebugEventReceived(object? sender, DebuggerEventEventArgs args)
     {

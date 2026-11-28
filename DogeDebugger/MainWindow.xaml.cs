@@ -1730,8 +1730,14 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        viewModel.LaunchCommandLine = dialog.FileName;
+        viewModel.LaunchCommandLine = $"\"{dialog.FileName}\"";
         await viewModel.LaunchCommand.ExecuteAsync(null);
+    }
+
+    private void OnOpenMemoryBreakpoints(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is MainViewModel viewModel)
+            new MemoryBreakpointWindow(viewModel.MemoryBreakpoints) { Owner = this }.Show();
     }
 
     private void RegisterViewCommands()

@@ -55,29 +55,21 @@ public sealed class MemorySearchService
             while (cursor < regionEnd)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                int requested = checked((int)Math.Min((ulong)ChunkSize, regionEnd - cursor));
-                Span<byte> readBuffer = buffer.AsSpan(0, requested + overlap);
+                MemoryScanWindow window = MemoryScanWindow.Create(regionEnd - cursor, ChunkSize, pattern.Length);
+                Span<byte> readBuffer = buffer.AsSpan(0, window.ReadLength);
                 int read = process.ReadBytesPartial(cursor, readBuffer);
-                if (read <= 0)
-                {
-                    cursor += (ulong)requested;
-                    continue;
-                }
-
                 scanned += (ulong)read;
-                int searchableLength = Math.Max(0, read - pattern.Length + 1);
-                Span<byte> searchable = readBuffer[..searchableLength];
-                for (int index = 0; index < searchable.Length; index++)
+                int searchableLength = window.CandidateCount(read, pattern.Length);
+                for (int index = 0; index < searchableLength; index++)
                 {
-                    if (!pattern.Matches(searchable[index..]))
-                    {
-                        continue;
-                    }
+                    int found = pattern.IndexOf(readBuffer.Slice(index, searchableLength - index + overlap));
+                    if (found < 0) break;
+                    index += found;
 
                     matches.Add(new SearchMatch
                     {
                         Address = cursor + (ulong)index,
-                        Bytes = pattern.Bytes.ToArray()
+                        Bytes = readBuffer.Slice(index, pattern.Length).ToArray()
                     });
 
                     if (matches.Count >= request.MaximumResults)
@@ -92,14 +84,7 @@ public sealed class MemorySearchService
                     }
                 }
 
-                if (read < requested)
-                {
-                    cursor += (ulong)Math.Max(read, 1);
-                }
-                else
-                {
-                    cursor += (ulong)(requested - overlap);
-                }
+                cursor += (uint)window.Advance(read, pattern.Length);
             }
         }
 

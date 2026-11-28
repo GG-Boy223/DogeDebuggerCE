@@ -11,8 +11,8 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:viewModels="clr-namespace:DogeDebugger.UI.ViewModels"
                  Title="{Binding WindowTitle}"
-                 Width="900"
-                 Height="600"
+                 Width="1360"
+                 Height="860"
                  MinWidth="900"
                  MinHeight="600"
                  WindowStartupLocation="CenterScreen"
@@ -20,18 +20,19 @@
                   PreviewKeyDown="OnMainWindowPreviewKeyDown"
                   FontFamily="{DynamicResource AppUiFontFamily}"
                   FontSize="{DynamicResource AppUiFontSize}"
+                  UseLayoutRounding="True" SnapsToDevicePixels="True"
                   Background="{DynamicResource WindowBackgroundBrush}">
     <ui:FluentWindow.Resources>
-        <Style x:Key="ToolbarButton" TargetType="Button">
+        <Style x:Key="ToolbarButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="MinWidth" Value="0" />
-            <Setter Property="Height" Value="29" />
-            <Setter Property="Margin" Value="1,0" />
-            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Margin" Value="2,0" />
+            <Setter Property="Padding" Value="10,5" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
         </Style>
-        <Style x:Key="ActivityButton" TargetType="Button">
+        <Style x:Key="ActivityButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Width" Value="40" />
             <Setter Property="Height" Value="40" />
             <Setter Property="Margin" Value="0" />
@@ -42,7 +43,7 @@
             <Setter Property="FontSize" Value="14" />
         </Style>
         <Style x:Key="MainMenuItemStyle" TargetType="MenuItem">
-            <Setter Property="Foreground" Value="#FF1B1B1B" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Padding" Value="14,0" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -104,11 +105,11 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="30" />
             <RowDefinition Height="30" />
-            <RowDefinition Height="37" />
+            <RowDefinition Height="48" />
             <RowDefinition Height="*" />
             <RowDefinition Height="4" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="24" />
+            <RowDefinition Height="32" />
         </Grid.RowDefinitions>
 
         <ui:TitleBar
@@ -125,10 +126,10 @@
               Height="30"
               Padding="4,0"
               Visibility="Visible"
-              Foreground="#FF1B1B1B"
-              TextElement.Foreground="#FF1B1B1B"
+              Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+              TextElement.Foreground="{DynamicResource TextFillColorPrimaryBrush}"
               TextElement.FontSize="12"
-              Background="#FFFFFFFF"
+              Background="{DynamicResource SurfaceBrush}"
               VerticalContentAlignment="Center">
             <MenuItem Header="文件(_F)" Style="{StaticResource MainMenuItemStyle}">
                 <MenuItem Header="打开进程(_O)"
@@ -232,6 +233,11 @@
                         <ui:SymbolIcon Symbol="ArrowRight24" />
                     </MenuItem.Icon>
                 </MenuItem>
+                <Separator />
+                <MenuItem Header="页面内存断点…" Click="OnOpenMemoryBreakpoints" />
+                <MenuItem Header="首次机会异常时中断" IsCheckable="True" IsChecked="{Binding BreakOnFirstChanceExceptions}" />
+                <Separator />
+                <MenuItem Header="终止目标进程" Command="{Binding TerminateCommand}" />
             </MenuItem>
 
             <MenuItem Header="追踪(_T)"
@@ -723,6 +729,7 @@
 
             <avalonDock:DockingManager Grid.Column="1"
                                        x:Name="DockManager"
+                                       Margin="8,6,8,8"
                                        AllowMixedOrientation="True">
                 <avalonDock:DockingManager.Theme>
                     <avalonTheme:Vs2013LightTheme />
@@ -749,7 +756,7 @@
                                     <avalonDock:LayoutRoot>
                                         <avalonDock:LayoutPanel Orientation="Horizontal">
                                             <avalonDock:LayoutAnchorablePaneGroup Orientation="Vertical"
-                                                                                     DockWidth="*">
+                                                                                     DockWidth="2*">
                                                 <avalonDock:LayoutAnchorablePane>
                                                     <avalonDock:LayoutAnchorable Title="反汇编"
                                                                                  ContentId="DisassemblyView"
@@ -780,7 +787,7 @@
                                                 </avalonDock:LayoutAnchorablePane>
                                             </avalonDock:LayoutAnchorablePaneGroup>
                                             <avalonDock:LayoutAnchorablePaneGroup Orientation="Vertical"
-                                                                                     DockWidth="*">
+                                                                                     DockWidth="380">
                                                 <avalonDock:LayoutAnchorablePane>
                                                     <avalonDock:LayoutAnchorable Title="寄存器(双击在数据视图跳转)"
                                                                                  ContentId="RegisterView"
@@ -997,6 +1004,7 @@
                     </avalonDock:LayoutPanel>
                 </avalonDock:LayoutRoot>
             </avalonDock:DockingManager>
+            <panels:WelcomeView Grid.Column="1" Visibility="{Binding ProcessOverlayVisibility}" />
         </Grid>
 
         <GridSplitter x:Name="ScriptConsoleSplitter"
@@ -1011,8 +1019,8 @@
 
         <Border x:Name="StatusBar"
                 Grid.Row="6"
-                Height="24"
-                Padding="6,0"
+                Height="32"
+                Padding="10,0"
                 BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0"
                 Background="{DynamicResource ControlFillColorDefaultBrush}">
@@ -1025,9 +1033,9 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Border Grid.Column="0"
-                        Width="60"
-                        Background="#FF0067C0"
-                        Padding="10,0">
+                        MinWidth="72" Margin="0,4" CornerRadius="4"
+                        Background="{DynamicResource AccentBrush}"
+                        Padding="12,0">
                     <TextBlock x:Name="StatusLabel"
                                Text="{Binding StatusLabelText}"
                                Foreground="White"
@@ -1042,7 +1050,7 @@
                            Grid.Column="2"
                            Margin="8,0"
                            VerticalAlignment="Center"
-                           Text="{Binding StatusDescriptionText}" />
+                           TextTrimming="CharacterEllipsis" Text="{Binding StatusDescriptionText}" />
                 <TextBlock Grid.Column="3"
                            Margin="8,0"
                            VerticalAlignment="Center"

@@ -24,129 +24,138 @@ public sealed class NativeSymbolService : IDisposable
         string? sourceRoot = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(target);
-        ArgumentNullException.ThrowIfNull(modules);
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!target.IsOpen)
+        lock (DbgHelpSynchronization.Gate)
         {
-            throw new InvalidOperationException("目标进程未打开");
-        }
+            ArgumentNullException.ThrowIfNull(target);
+            ArgumentNullException.ThrowIfNull(modules);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!target.IsOpen)
+            {
+                throw new InvalidOperationException("目标进程未打开");
+            }
 
-        if (_initialized && _processHandle != target.Handle)
-        {
-            Shutdown();
-        }
+            if (_initialized && _processHandle != target.Handle)
+            {
+                Shutdown();
+            }
 
-        _processHandle = target.Handle;
-        if (!_initialized)
-        {
-            string searchPath = BuildSearchPath(pdbRoot, sourceRoot);
-            if (!NativeMethods.SymInitializeW(
+            _processHandle = target.Handle;
+            if (!_initialized)
+            {
+                string searchPath = BuildSearchPath(pdbRoot, sourceRoot);
+                if (!NativeMethods.SymInitializeW(
+                        _processHandle,
+                        string.IsNullOrWhiteSpace(searchPath) ? null : searchPath,
+                        false))
+                {
+                    throw new InvalidOperationException(
+                        $"SymInitializeW 失败: {Marshal.GetLastWin32Error()}");
+                }
+
+                NativeMethods.SymSetOptions(
+                    SymOptionsLoadLines | SymOptionsUndecorateName);
+                _initialized = true;
+            }
+
+            NativeMethods.SymRefreshModuleList(_processHandle);
+            _loadedModules.Clear();
+            int loaded = 0;
+            int failed = 0;
+            foreach (ModuleDescriptor module in modules)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (module.BaseAddress == 0 ||
+                    string.IsNullOrWhiteSpace(module.FilePath) ||
+                    !File.Exists(module.FilePath))
+                {
+                    continue;
+                }
+
+                ulong moduleSize = Math.Min(module.Size, uint.MaxValue);
+                ulong moduleHandle = NativeMethods.SymLoadModuleExW(
                     _processHandle,
-                    string.IsNullOrWhiteSpace(searchPath) ? null : searchPath,
-                    false))
-            {
-                throw new InvalidOperationException(
-                    $"SymInitializeW 失败: {Marshal.GetLastWin32Error()}");
+                    IntPtr.Zero,
+                    module.FilePath,
+                    module.Name,
+                    module.BaseAddress,
+                    (uint)moduleSize,
+                    IntPtr.Zero,
+                    0);
+                if (moduleHandle == 0)
+                {
+                    failed++;
+                    continue;
+                }
+
+                loaded++;
+                _loadedModules.Add(new LoadedSymbolModule(
+                    module.Name,
+                    module.FilePath,
+                    module.BaseAddress,
+                    moduleSize));
             }
 
-            NativeMethods.SymSetOptions(
-                SymOptionsLoadLines | SymOptionsUndecorateName);
-            _initialized = true;
+            return new SymbolRefreshResult(
+                loaded,
+                failed,
+                BuildSearchPath(pdbRoot, sourceRoot));
         }
-
-        NativeMethods.SymRefreshModuleList(_processHandle);
-        _loadedModules.Clear();
-        int loaded = 0;
-        int failed = 0;
-        foreach (ModuleDescriptor module in modules)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (module.BaseAddress == 0 ||
-                string.IsNullOrWhiteSpace(module.FilePath) ||
-                !File.Exists(module.FilePath))
-            {
-                continue;
-            }
-
-            ulong moduleSize = Math.Min(module.Size, uint.MaxValue);
-            ulong moduleHandle = NativeMethods.SymLoadModuleExW(
-                _processHandle,
-                IntPtr.Zero,
-                module.FilePath,
-                module.Name,
-                module.BaseAddress,
-                (uint)moduleSize,
-                IntPtr.Zero,
-                0);
-            if (moduleHandle == 0)
-            {
-                failed++;
-                continue;
-            }
-
-            loaded++;
-            _loadedModules.Add(new LoadedSymbolModule(
-                module.Name,
-                module.FilePath,
-                module.BaseAddress,
-                moduleSize));
-        }
-
-        return new SymbolRefreshResult(
-            loaded,
-            failed,
-            BuildSearchPath(pdbRoot, sourceRoot));
     }
 
     public bool TryGetLine(ulong address, out NativeSymbolLocation? location)
     {
-        location = null;
-        if (!_initialized || address == 0)
+        lock (DbgHelpSynchronization.Gate)
         {
-            return false;
-        }
+            location = null;
+            if (!_initialized || address == 0)
+            {
+                return false;
+            }
 
-        ImagehlpLine64 line = new()
-        {
-            SizeOfStruct = (uint)Marshal.SizeOf<ImagehlpLine64>()
-        };
-        if (!NativeMethods.SymGetLineFromAddrW64(_processHandle, address, out uint _, ref line))
-        {
-            return false;
-        }
+            ImagehlpLine64 line = new()
+            {
+                SizeOfStruct = (uint)Marshal.SizeOf<ImagehlpLine64>()
+            };
+            if (!NativeMethods.SymGetLineFromAddrW64(_processHandle, address, out uint _, ref line))
+            {
+                return false;
+            }
 
-        string filePath = line.FileName == IntPtr.Zero
-            ? string.Empty
-            : Marshal.PtrToStringUni(line.FileName) ?? string.Empty;
-        string functionName = TryGetFunctionName(address, out _);
-        location = new NativeSymbolLocation(
-            FindModuleName(address) ?? string.Empty,
-            functionName,
-            filePath,
-            checked((int)line.LineNumber),
-            line.Address,
-            false);
-        return true;
+            string filePath = line.FileName == IntPtr.Zero
+                ? string.Empty
+                : Marshal.PtrToStringUni(line.FileName) ?? string.Empty;
+            string functionName = TryGetFunctionName(address, out _);
+            location = new NativeSymbolLocation(
+                FindModuleName(address) ?? string.Empty,
+                functionName,
+                filePath,
+                checked((int)line.LineNumber),
+                line.Address,
+                false);
+            return true;
+        }
     }
 
     public bool TryGetFunction(ulong address, out NativeSymbolLocation? location)
     {
-        location = null;
-        string functionName = TryGetFunctionName(address, out ulong displacement);
-        if (string.IsNullOrWhiteSpace(functionName))
+        lock (DbgHelpSynchronization.Gate)
         {
-            return false;
-        }
+            location = null;
+            string functionName = TryGetFunctionName(address, out ulong displacement);
+            if (string.IsNullOrWhiteSpace(functionName))
+            {
+                return false;
+            }
 
-        location = new NativeSymbolLocation(
-            FindModuleName(address) ?? string.Empty,
-            functionName,
-            string.Empty,
-            0,
-            address - displacement,
-            false);
-        return true;
+            location = new NativeSymbolLocation(
+                FindModuleName(address) ?? string.Empty,
+                functionName,
+                string.Empty,
+                0,
+                address - displacement,
+                false);
+            return true;
+        }
     }
 
     public bool TryGetApproximateLine(
@@ -154,47 +163,53 @@ public sealed class NativeSymbolService : IDisposable
         out NativeSymbolLocation? location,
         uint searchRadius = 4096)
     {
-        location = null;
-        if (!_initialized || address == 0)
+        lock (DbgHelpSynchronization.Gate)
         {
-            return false;
-        }
-
-        if (TryGetLine(address, out location))
-        {
-            return true;
-        }
-
-        if (!TryGetFunction(address, out NativeSymbolLocation? function) ||
-            function is null)
-        {
-            return false;
-        }
-
-        uint limit = Math.Min(searchRadius, 1024 * 1024);
-        for (uint offset = 1; offset <= limit; offset += 4)
-        {
-            if (TryGetLine(function.Address + offset, out location) &&
-                location is not null)
+            location = null;
+            if (!_initialized || address == 0)
             {
-                location = location with { IsApproximate = true };
+                return false;
+            }
+
+            if (TryGetLine(address, out location))
+            {
                 return true;
             }
-        }
 
-        location = function;
-        return true;
+            if (!TryGetFunction(address, out NativeSymbolLocation? function) ||
+                function is null)
+            {
+                return false;
+            }
+
+            uint limit = Math.Min(searchRadius, 1024 * 1024);
+            for (uint offset = 1; offset <= limit; offset += 4)
+            {
+                if (TryGetLine(function.Address + offset, out location) &&
+                    location is not null)
+                {
+                    location = location with { IsApproximate = true };
+                    return true;
+                }
+            }
+
+            location = function;
+            return true;
+        }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (DbgHelpSynchronization.Gate)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        Shutdown();
-        _disposed = true;
+            Shutdown();
+            _disposed = true;
+        }
     }
 
     private void Shutdown()
@@ -217,7 +232,7 @@ public sealed class NativeSymbolService : IDisposable
             return string.Empty;
         }
 
-        int bufferSize = 2048;
+        int bufferSize = Marshal.SizeOf<SymbolInfo>() + 1024 * sizeof(char);
         IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
         try
         {
@@ -308,6 +323,7 @@ internal struct SymbolInfo
     public uint SizeOfStruct;
     public uint TypeIndex;
     public ulong Reserved;
+    public ulong Reserved2;
     public uint Index;
     public uint Size;
     public ulong ModBase;

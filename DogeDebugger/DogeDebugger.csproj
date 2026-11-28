@@ -35,4 +35,12 @@
     <PackageReference Include="Reloaded.Memory.Buffers" Version="3.0.6" />
     <PackageReference Include="WPF-UI" Version="4.3.0" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="../DogeDebugger.Native/bin/$(Configuration)/DogeLua.dll" Link="DogeLua.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../DogeDebugger.Native/vendor/LICENSE-Lua.txt" Link="LICENSE-Lua.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildNativeLua" BeforeTargets="PrepareForBuild">
+    <MSBuild Projects="../DogeDebugger.Native/DogeDebugger.Native.vcxproj" Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=x64" RemoveProperties="OutDir;TargetFramework;RuntimeIdentifier" />
+  </Target>
 </Project>

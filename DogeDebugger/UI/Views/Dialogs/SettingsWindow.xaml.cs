@@ -25,6 +25,8 @@ public partial class SettingsWindow : FluentWindow
         NavigationList.ItemsSource = CreateNavigationItems();
         ShortcutList.ItemsSource = CreateShortcutItems();
         LoadGeneralPage();
+        ScanPage.DataContext = _workingCopy.ScanAllTypes;
+        FoundResultsRefreshIntervalBox.Value = _workingCopy.FoundResultsRefreshIntervalMs;
 
         SettingsNavigationItem item = NavigationList.Items
             .OfType<SettingsNavigationItem>()
@@ -36,6 +38,7 @@ public partial class SettingsWindow : FluentWindow
     private static IReadOnlyList<SettingsNavigationItem> CreateNavigationItems() =>
     [
         new("常规", "Settings20", true),
+        new("扫描设置", "Search20", true),
         new("断点", "Bug20", true),
         new("调试", "Bug20", true),
         new("源码调试", "Code20", true),
@@ -80,6 +83,8 @@ public partial class SettingsWindow : FluentWindow
         SaveWindowLayoutToggle.IsChecked = _workingCopy.SaveWindowLayout;
         ShowScriptConsoleToggle.IsChecked = _workingCopy.ShowScriptConsole;
         ValueLockIntervalNumberBox.Value = _workingCopy.ValueLockIntervalMs;
+        SavedAddressRefreshIntervalNumberBox.Value = _workingCopy.SavedAddressRefreshIntervalMs;
+        ShowValuesAsSignedCheck.IsChecked = _workingCopy.ShowValuesAsSigned;
     }
 
     private void OnNavigationSelectionChanged(
@@ -95,6 +100,7 @@ public partial class SettingsWindow : FluentWindow
         GeneralPage.Visibility = item.Title == "常规"
             ? Visibility.Visible
             : Visibility.Collapsed;
+        ScanPage.Visibility = item.Title == "扫描设置" ? Visibility.Visible : Visibility.Collapsed;
         ShortcutPage.Visibility = item.Title == "快捷键"
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -713,6 +719,14 @@ public partial class SettingsWindow : FluentWindow
 
     private void OnSaveClick(object sender, RoutedEventArgs eventArgs)
     {
+        if (TrySave()) DialogResult = true;
+    }
+    public bool TrySave()
+    {
+        if (FoundResultsRefreshIntervalBox.Value is not { } interval || !double.IsFinite(interval) || interval < 1 || interval > int.MaxValue || interval != Math.Truncate(interval))
+        { SaveErrorText.Text = "结果刷新间隔需填写 1–2147483647 的整数毫秒。"; return false; }
+        _workingCopy.FoundResultsRefreshIntervalMs = (int)interval;
+        _workingCopy.ShowValuesAsSigned = ShowValuesAsSignedCheck.IsChecked == true;
         _workingCopy.AskClearListOnNewProcess = AskClearListToggle.IsChecked == true;
         _workingCopy.SymbolServerUrl = SymbolServerTextBox.Text.Trim();
         _workingCopy.SaveWindowLayout = SaveWindowLayoutToggle.IsChecked == true;
@@ -720,8 +734,18 @@ public partial class SettingsWindow : FluentWindow
         _workingCopy.ValueLockIntervalMs = Math.Max(
             1,
             (int)Math.Round(ValueLockIntervalNumberBox.Value ?? 10d));
-        _settings.Replace(_workingCopy);
-        DialogResult = true;
+        _workingCopy.SavedAddressRefreshIntervalMs = Math.Max(1, (int)Math.Round(SavedAddressRefreshIntervalNumberBox.Value ?? 100d));
+        try
+        {
+            _settings.Replace(_workingCopy);
+            SaveErrorText.Text = "";
+            return true;
+        }
+        catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException)
+        {
+            SaveErrorText.Text = $"设置保存失败：{exception.Message}";
+            return false;
+        }
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs eventArgs)

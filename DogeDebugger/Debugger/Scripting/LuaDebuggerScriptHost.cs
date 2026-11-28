@@ -15,6 +15,9 @@ public sealed class LuaDebuggerScriptHost
     private readonly StringBuilder _output = new();
     private readonly object _sync = new();
     private Script? _activeScript;
+    private CancellationTokenSource? _activeCancellation;
+    private readonly SemaphoreSlim _executionGate = new(1, 1);
+    private bool _stopping;
 
     public LuaDebuggerScriptHost(DebuggerSession session)
     {
@@ -44,15 +47,14 @@ public sealed class LuaDebuggerScriptHost
     }
 
     public async Task<LuaScriptExecutionResult> StartAsync(
-        string source,
-        CancellationToken cancellationToken = default)
+        string source, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
         Script script;
+        CancellationTokenSource execution;
         lock (_sync)
         {
             if (_activeScript is not null)
-            {
                 return new LuaScriptExecutionResult
                 {
                     Succeeded = false,
@@ -60,25 +62,23 @@ public sealed class LuaDebuggerScriptHost
                     ErrorText = "A Lua script is already running.",
                     Duration = TimeSpan.Zero
                 };
-            }
-
             _output.Clear();
             script = new Script(CoreModules.Preset_HardSandbox);
+            execution = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             RegisterApi(script);
             _activeScript = script;
+            _activeCancellation = execution;
         }
 
+        await _executionGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         Stopwatch stopwatch = Stopwatch.StartNew();
         try
         {
-            await Task.Run(
-                () =>
-                {
-                    script.DoString(source);
-                    InvokeLifecycle(script, "OnStart");
-                },
-                cancellationToken).ConfigureAwait(false);
-            stopwatch.Stop();
+            await Task.Run(() =>
+            {
+                RunCancellable(script, script.LoadString(source), execution.Token);
+                InvokeLifecycle(script, "OnStart", execution.Token);
+            }, CancellationToken.None).ConfigureAwait(false);
             return new LuaScriptExecutionResult
             {
                 Succeeded = true,
@@ -91,85 +91,95 @@ public sealed class LuaDebuggerScriptHost
         {
             lock (_sync)
             {
-                if (ReferenceEquals(_activeScript, script))
+                if (ReferenceEquals(_activeScript, script) && !_stopping)
                 {
                     _activeScript = null;
+                    _activeCancellation = null;
+                    execution.Dispose();
                 }
             }
-
-            stopwatch.Stop();
             return new LuaScriptExecutionResult
             {
                 Succeeded = false,
                 OutputText = _output.ToString(),
-                ErrorText = exception.Message,
+                ErrorText = exception is OperationCanceledException ? "Script cancelled." : exception.Message,
                 Duration = stopwatch.Elapsed
             };
         }
+        finally { _executionGate.Release(); }
     }
 
-    public async Task<LuaScriptExecutionResult> StopAsync(
-        CancellationToken cancellationToken = default)
+    public async Task<LuaScriptExecutionResult> StopAsync(CancellationToken cancellationToken = default)
     {
         Script? script;
         lock (_sync)
         {
             script = _activeScript;
+            _stopping = script is not null;
+            _activeCancellation?.Cancel();
         }
-
-        if (script is null)
+        if (script is null) return new LuaScriptExecutionResult
         {
-            return new LuaScriptExecutionResult
-            {
-                Succeeded = true,
-                OutputText = string.Empty,
-                ErrorText = string.Empty,
-                Duration = TimeSpan.Zero
-            };
-        }
+            Succeeded = true,
+            OutputText = string.Empty,
+            ErrorText = string.Empty,
+            Duration = TimeSpan.Zero
+        };
 
-        string initialOutput;
-        lock (_sync)
-        {
-            initialOutput = _output.ToString();
-        }
-
+        // MoonSharp cannot run OnEnd while the main coroutine is still executing.
+        // Cancellation is observed at VM instruction budgets, then the gate
+        // transfers sole interpreter ownership to the shutdown callback.
+        await _executionGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         Stopwatch stopwatch = Stopwatch.StartNew();
+        int initialLength = _output.Length;
         try
         {
-            await Task.Run(
-                () => InvokeLifecycle(script, "OnEnd"),
-                cancellationToken).ConfigureAwait(false);
-            stopwatch.Stop();
-            lock (_sync)
-            {
-                if (ReferenceEquals(_activeScript, script))
-                {
-                    _activeScript = null;
-                }
-            }
-
-            string output = _output.ToString();
+            using CancellationTokenSource cleanup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cleanup.CancelAfter(TimeSpan.FromSeconds(5));
+            await Task.Run(() => InvokeLifecycle(script, "OnEnd", cleanup.Token),
+                CancellationToken.None).ConfigureAwait(false);
             return new LuaScriptExecutionResult
             {
                 Succeeded = true,
-                OutputText = output.StartsWith(initialOutput, StringComparison.Ordinal)
-                    ? output[initialOutput.Length..]
-                    : output,
+                OutputText = _output.ToString()[initialLength..],
                 ErrorText = string.Empty,
                 Duration = stopwatch.Elapsed
             };
         }
         catch (Exception exception)
         {
-            stopwatch.Stop();
             return new LuaScriptExecutionResult
             {
                 Succeeded = false,
-                OutputText = _output.ToString(),
+                OutputText = string.Empty,
                 ErrorText = exception.Message,
                 Duration = stopwatch.Elapsed
             };
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                if (ReferenceEquals(_activeScript, script))
+                {
+                    _activeScript = null;
+                    _activeCancellation?.Dispose();
+                    _activeCancellation = null;
+                    _stopping = false;
+                }
+            }
+            _executionGate.Release();
+        }
+    }
+
+    private static void RunCancellable(Script script, DynValue function, CancellationToken cancellationToken)
+    {
+        Coroutine coroutine = script.CreateCoroutine(function).Coroutine;
+        coroutine.AutoYieldCounter = 10_000;
+        while (coroutine.State != CoroutineState.Dead)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            coroutine.Resume();
         }
     }
 
@@ -331,12 +341,12 @@ public sealed class LuaDebuggerScriptHost
         });
     }
 
-    private static void InvokeLifecycle(Script script, string name)
+    private static void InvokeLifecycle(Script script, string name, CancellationToken cancellationToken)
     {
         DynValue function = script.Globals.Get(name);
         if (function.Type == DataType.Function)
         {
-            script.Call(function);
+            RunCancellable(script, function, cancellationToken);
         }
     }
 

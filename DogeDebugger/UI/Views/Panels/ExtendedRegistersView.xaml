@@ -1,0 +1,37 @@
+<UserControl x:Class="DogeDebugger.UI.Views.Panels.ExtendedRegistersView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Margin="8"><Button Content="刷新" DockPanel.Dock="Right" Click="OnRefresh" Padding="12,5"/>
+            <ComboBox ItemsSource="{Binding Groups}" SelectedItem="{Binding SelectedGroup}" MinWidth="100" HorizontalAlignment="Left" Padding="8,5"/></DockPanel>
+        <DataGrid x:Name="RegistersGrid" Grid.Row="1" ItemsSource="{Binding Registers}" SelectedItem="{Binding SelectedRegister}" AutoGenerateColumns="False"
+                  IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" RowHeight="NaN" MinRowHeight="50" GridLinesVisibility="Horizontal" BorderThickness="0"
+                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                  FontFamily="Consolas" FontSize="12" EnableRowVirtualization="True" EnableColumnVirtualization="False" MouseDoubleClick="OnEdit" PreviewKeyDown="OnKeyDown" PreviewMouseRightButtonDown="OnRightClick">
+            <DataGrid.RowStyle><Style TargetType="DataGridRow"><Style.Triggers><DataTrigger Binding="{Binding IsChanged}" Value="True"><Setter Property="Background" Value="#FFFFF3CD"/></DataTrigger></Style.Triggers></Style></DataGrid.RowStyle>
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Header="寄存器" Width="76" CanUserResize="False">
+                    <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                        <StackPanel Margin="6,8" VerticalAlignment="Top">
+                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding BitWidth, StringFormat={}{0} 位}" FontSize="10" Opacity="0.65" Margin="0,5,0,0"/>
+                        </StackPanel>
+                    </DataTemplate></DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="原始值 / 浮点分量" Width="*">
+                    <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                        <StackPanel Margin="8,8">
+                            <TextBlock Text="{Binding HexValue}" TextWrapping="Wrap" ToolTip="{Binding HexValue}"/>
+                            <TextBlock Text="{Binding Lanes}" TextWrapping="Wrap" Opacity="0.7" Margin="0,5,0,0">
+                                <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+                                    <DataTrigger Binding="{Binding Lanes}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                </Style.Triggers></Style></TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </DataTemplate></DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+            </DataGrid.Columns>
+            <DataGrid.ContextMenu><ContextMenu><MenuItem Header="编辑寄存器…" Click="OnEdit"/><MenuItem Header="复制原始值" Click="OnCopy"/></ContextMenu></DataGrid.ContextMenu>
+        </DataGrid>
+        <TextBlock Grid.Row="2" Text="{Binding StatusText}" Margin="10,8" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </Grid>
+</UserControl>

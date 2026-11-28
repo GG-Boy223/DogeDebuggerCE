@@ -26,7 +26,7 @@ internal sealed class MemoryValueSample
         _floating = floating;
         _bytes = bytes;
         _ignoreCase = ignoreCase;
-        _encoding = encoding ?? Encoding.UTF8;
+        _encoding = kind == MemoryValueKind.Utf16String ? Encoding.Unicode : encoding ?? Encoding.UTF8;
     }
 
     internal static bool TryParse(
@@ -53,10 +53,7 @@ internal sealed class MemoryValueSample
 
         if (IsString(kind))
         {
-            Encoding encoding = textEncoding ??
-                (kind == MemoryValueKind.Utf16String
-                    ? Encoding.Unicode
-                    : Encoding.UTF8);
+            Encoding encoding = kind == MemoryValueKind.Utf16String ? Encoding.Unicode : textEncoding ?? Encoding.UTF8;
             return TryCreate(
                 kind,
                 integer: null,
@@ -85,15 +82,11 @@ internal sealed class MemoryValueSample
                 return false;
             }
 
-            decimal hex = unsigned;
-            return TryCreate(
-                kind,
-                hex,
-                floating: null,
-                BuildNumericBytes(kind, hex),
-                ignoreCase,
-                encoding: null,
-                out sample);
+            int size = SizeOf(kind);
+            if (size == 0 || (size < 8 && unsigned >= (1UL << (size * 8)))) return false;
+            Span<byte> bytes = stackalloc byte[8];
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes, unsigned);
+            return TryCreate(kind, bytes[..size], ignoreCase, out sample);
         }
 
         if (kind is MemoryValueKind.Single or MemoryValueKind.Double)
@@ -110,7 +103,7 @@ internal sealed class MemoryValueSample
             return TryCreate(
                 kind,
                 integer: null,
-                floating,
+                kind == MemoryValueKind.Single ? (double)(float)floating : floating,
                 BuildFloatingBytes(kind, floating),
                 ignoreCase,
                 encoding: null,
@@ -228,9 +221,13 @@ internal sealed class MemoryValueSample
         return _kind switch
         {
             MemoryValueKind.Byte => _bytes[0].ToString(CultureInfo.InvariantCulture),
+            MemoryValueKind.SByte => unchecked((sbyte)_bytes[0]).ToString(CultureInfo.InvariantCulture),
             MemoryValueKind.Int16 => BitConverter.ToInt16(_bytes).ToString(CultureInfo.InvariantCulture),
+            MemoryValueKind.UInt16 => BitConverter.ToUInt16(_bytes).ToString(CultureInfo.InvariantCulture),
             MemoryValueKind.Int32 => BitConverter.ToInt32(_bytes).ToString(CultureInfo.InvariantCulture),
+            MemoryValueKind.UInt32 => BitConverter.ToUInt32(_bytes).ToString(CultureInfo.InvariantCulture),
             MemoryValueKind.Int64 => BitConverter.ToInt64(_bytes).ToString(CultureInfo.InvariantCulture),
+            MemoryValueKind.UInt64 => BitConverter.ToUInt64(_bytes).ToString(CultureInfo.InvariantCulture),
             MemoryValueKind.Single => BitConverter.ToSingle(_bytes).ToString("R", CultureInfo.InvariantCulture),
             MemoryValueKind.Double => BitConverter.ToDouble(_bytes).ToString("R", CultureInfo.InvariantCulture),
             MemoryValueKind.ByteArray => Convert.ToHexString(_bytes),

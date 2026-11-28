@@ -1,0 +1,54 @@
+<Window x:Class="DogeDebugger.UI.Views.Dialogs.GroupScanBuilder"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:DogeDebugger.UI.Views.Dialogs"
+        Title="分组扫描表达式" Width="860" Height="640" MinWidth="740" MinHeight="520" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Background="{DynamicResource WindowBackgroundBrush}"
+        FontFamily="{DynamicResource AppUiFontFamily}" FontSize="13">
+    <Grid Margin="20">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock Text="按内存中的字段填写类型和值；“加入地址表”决定双击结果时添加哪些字段。" TextWrapping="Wrap" Margin="0,0,0,14"/>
+        <WrapPanel Grid.Row="1" Margin="0,0,0,12">
+            <TextBlock Text="组起点对齐" VerticalAlignment="Center"/>
+            <TextBox x:Name="AlignmentBox" Text="4" Width="72" Margin="8,0,20,0" TextChanged="OnOptionsChanged" Padding="6,4"/>
+            <CheckBox x:Name="UnorderedBox" Content="无序匹配" Checked="OnOptionsChanged" Unchecked="OnOptionsChanged" VerticalAlignment="Center" Margin="0,0,16,0"/>
+            <CheckBox x:Name="TypeAlignedBox" Content="元素按类型对齐" IsChecked="True" IsEnabled="{Binding IsChecked, ElementName=UnorderedBox}" Checked="OnOptionsChanged" Unchecked="OnOptionsChanged" VerticalAlignment="Center" Margin="0,0,16,0"/>
+            <TextBlock Text="块大小" VerticalAlignment="Center"/>
+            <TextBox x:Name="BlockSizeBox" Text="32" Width="82" Margin="8,0,0,0" IsEnabled="{Binding IsChecked, ElementName=UnorderedBox}" TextChanged="OnOptionsChanged" Padding="6,4"/>
+        </WrapPanel>
+        <DataGrid x:Name="ElementsGrid" Grid.Row="2" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" HeadersVisibility="Column" RowHeight="38" Margin="0,0,0,8">
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Header="加入地址表" Width="90"><DataGridTemplateColumn.CellTemplate><DataTemplate>
+                    <CheckBox IsChecked="{Binding Picked, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="类型" Width="160"><DataGridTemplateColumn.CellTemplate><DataTemplate>
+                    <ComboBox ItemsSource="{x:Static local:GroupScanBuilder.FieldTypes}" DisplayMemberPath="Name" SelectedValuePath="Code" SelectedValue="{Binding TypeCode, UpdateSourceTrigger=PropertyChanged}" Margin="2"/>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="范围" Width="56"><DataGridTemplateColumn.CellTemplate><DataTemplate>
+                    <CheckBox IsChecked="{Binding IsRange, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanUseRange}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="值 / 下限" Width="*" MinWidth="130"><DataGridTemplateColumn.CellTemplate><DataTemplate>
+                    <TextBox Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}" Margin="2" Padding="5,3"/>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="上限" Width="*" MinWidth="130"><DataGridTemplateColumn.CellTemplate><DataTemplate>
+                    <TextBox Text="{Binding SecondValue, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding IsRange}" Margin="2" Padding="5,3"/>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+            </DataGrid.Columns>
+        </DataGrid>
+        <WrapPanel Grid.Row="3" Margin="0,0,0,12">
+            <Button Content="添加字段" Click="OnAdd" Padding="12,5"/>
+            <Button Content="删除所选" Click="OnRemove" Padding="12,5" Margin="8,0,0,0"/>
+            <Button Content="上移" Click="OnUp" Padding="12,5" Margin="8,0,0,0"/>
+            <Button Content="下移" Click="OnDown" Padding="12,5" Margin="8,0,0,0"/>
+        </WrapPanel>
+        <StackPanel Grid.Row="4">
+            <TextBlock Text="通配数值填 *；间隔填写字节数。指针支持具体地址、*（有效指针）、S（静态）、D（动态）、E（可执行）。" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,8"/>
+            <TextBox x:Name="ExpressionBox" IsReadOnly="True" TextWrapping="Wrap" Height="75" VerticalScrollBarVisibility="Auto" Padding="8" FontFamily="Consolas"/>
+            <TextBlock x:Name="SummaryText" TextWrapping="Wrap" Margin="0,6,0,0"/>
+        </StackPanel>
+        <Grid Grid.Row="5" Margin="0,14,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="ErrorText" Foreground="#D13438" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
+            <Button x:Name="ApplyButton" Content="使用表达式" Grid.Column="1" Click="OnApply" IsDefault="True" Padding="18,7"/>
+            <Button Content="取消" Grid.Column="2" IsCancel="True" Padding="18,7" Margin="8,0,0,0"/>
+        </Grid>
+    </Grid>
+</Window>

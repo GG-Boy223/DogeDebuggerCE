@@ -99,9 +99,11 @@
 
 每次改动后至少执行：
 
+以下命令在仓库根目录的 Visual Studio Developer PowerShell 中执行。
+
 ```powershell
-& 'D:\Microsoft Visual Studio2026\Community\MSBuild\Current\Bin\MSBuild.exe' `
-  'src\DogeDebugger.sln' /m /t:Build /p:Configuration=Release /p:Platform=x64 /v:minimal
+MSBuild.exe `
+  'DogeDebugger.sln' /m /t:Build /p:Configuration=Release /p:Platform=x64 /v:minimal
 ```
 
 运行验证必须覆盖：

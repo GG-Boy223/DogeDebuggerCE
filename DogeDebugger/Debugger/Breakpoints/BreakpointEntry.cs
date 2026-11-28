@@ -6,11 +6,17 @@ public sealed class BreakpointEntry
 
     public BreakpointKind Kind { get; init; } = BreakpointKind.Software;
 
+    public int Size { get; init; } = 1;
+
+    public string SizeText => Kind == BreakpointKind.Software ? "—" : $"{Size} B";
+
     public bool IsEnabled { get; internal set; }
 
     public bool IsArmed { get; internal set; }
 
     public bool IsTemporary { get; init; }
+    internal uint TemporaryThreadId { get; set; }
+    internal ulong MinimumStackPointer { get; set; }
 
     public bool IsInternal { get; internal set; }
 

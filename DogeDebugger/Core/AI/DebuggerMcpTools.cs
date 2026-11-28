@@ -407,6 +407,84 @@ public sealed class DebuggerMcpTools
         });
         registry.Register(new McpToolDefinition
         {
+            Name = "pass_exception",
+            Description = "Resume a paused application exception with DBG_EXCEPTION_NOT_HANDLED so the target's handler receives it.",
+            InputSchema = EmptyObjectSchema(),
+            Handler = async (_, token) => BoolResult(await _session.Debugger.PassExceptionAsync(token).ConfigureAwait(false))
+        });
+        registry.Register(new McpToolDefinition
+        {
+            Name = "set_hardware_breakpoint",
+            Description = "Set an aligned hardware breakpoint. kind: execute, write, readwrite; size: 1, 2, 4, 8 (8 requires x64).",
+            InputSchema = ObjectSchema(("address", "string"), ("kind", "string"), ("size", "integer"), ("condition", "string")),
+            Handler = (arguments, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (!_session.Debugger.IsDebugging || !TryGetAddress(arguments, "address", out ulong address))
+                    return ValueTask.FromResult(ErrorResult("Attach the debugger and provide a valid address."));
+                string kindName = GetString(arguments, "kind") ?? "execute";
+                BreakpointKind? kind = kindName.ToLowerInvariant() switch
+                {
+                    "execute" => BreakpointKind.HardwareExecute,
+                    "write" => BreakpointKind.HardwareWrite,
+                    "readwrite" => BreakpointKind.HardwareReadWrite,
+                    _ => null
+                };
+                int size = GetInt32(arguments, "size") ?? 1;
+                string? condition = GetString(arguments, "condition");
+                if (kind is null || (!_session.Target.Is64Bit && (size > 4 || address > uint.MaxValue)))
+                    return ValueTask.FromResult(ErrorResult("Invalid kind, address, or size for this architecture."));
+                if (!string.IsNullOrWhiteSpace(condition) && _session.Debugger.ValidateBreakpointCondition(condition) is { } error)
+                    return ValueTask.FromResult(ErrorResult(error));
+                return ValueTask.FromResult(BoolResult(_session.HardwareBreakpoints.Add(address, kind.Value, size, condition)));
+            }
+        });
+        registry.Register(new McpToolDefinition
+        {
+            Name = "remove_hardware_breakpoint",
+            Description = "Remove a hardware breakpoint and clear its thread debug-register slot.",
+            InputSchema = ObjectSchema(("address", "string")),
+            Handler = (arguments, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                return ValueTask.FromResult(TryGetAddress(arguments, "address", out ulong address)
+                    ? BoolResult(_session.HardwareBreakpoints.Remove(address)) : ErrorResult("A valid address is required."));
+            }
+        });
+        registry.Register(new McpToolDefinition
+        {
+            Name = "get_call_stack",
+            Description = "Unwind the paused thread using Windows x64/WOW64 unwind metadata.",
+            InputSchema = ObjectSchema(("max_frames", "integer")),
+            Handler = (arguments, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                return ValueTask.FromResult(_session.Debugger.IsPaused
+                    ? JsonResult(NativeStackUnwinder.Walk(_session.Target, _session.Debugger.CurrentThreadId,
+                        Math.Clamp(GetInt32(arguments, "max_frames") ?? 128, 1, 1024)))
+                    : ErrorResult("Pause the debugger before reading the stack."));
+            }
+        });
+        registry.Register(new McpToolDefinition
+        {
+            Name = "memory_breakpoint",
+            Description = "Manage PAGE_GUARD memory breakpoints. action: list/add/remove. Add/remove require a paused target; one non-crossing range per page. access: Read/Write/Execute/ReadWrite/Any.",
+            InputSchema = ObjectSchema(("action", "string"), ("address", "string"), ("size", "integer"), ("access", "string")),
+            Handler = (arguments, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                string action = GetString(arguments, "action") ?? "list";
+                if (action == "list") return ValueTask.FromResult(JsonResult(_session.Debugger.MemoryBreakpoints.Entries));
+                if (!TryGetAddress(arguments, "address", out ulong address)) return ValueTask.FromResult(ErrorResult("A valid address is required."));
+                if (action == "remove") return ValueTask.FromResult(BoolResult(_session.Debugger.MemoryBreakpoints.Remove(address)));
+                if (action != "add" || !Enum.TryParse(GetString(arguments, "access") ?? "Write", true, out MemoryBreakpointAccess access))
+                    return ValueTask.FromResult(ErrorResult("Invalid action or access type."));
+                return ValueTask.FromResult(BoolResult(_session.Debugger.MemoryBreakpoints.Add(address,
+                    GetInt32(arguments, "size") ?? 1, access)));
+            }
+        });
+        registry.Register(new McpToolDefinition
+        {
             Name = "start_instruction_access_watch",
             Description = "Watch which addresses one memory operand of an instruction accesses. " +
                           "The debugger must be attached; the internal breakpoint auto-continues.",
@@ -1123,6 +1201,7 @@ public sealed class DebuggerMcpTools
             {
                 address = FormatAddress(entry.Address),
                 kind = entry.KindText,
+                size = entry.Size,
                 enabled = entry.IsEnabled,
                 armed = entry.IsArmed,
                 temporary = entry.IsTemporary,
@@ -3187,23 +3266,23 @@ public sealed class DebuggerMcpTools
     private static object ToUnrealMemberDto(
         UnrealMemberInfo member,
         string? displayType = null) => new
-    {
-        source = member.Source,
-        address = member.AddressHex,
-        name = member.Name,
-        type = string.IsNullOrWhiteSpace(displayType)
+        {
+            source = member.Source,
+            address = member.AddressHex,
+            name = member.Name,
+            type = string.IsNullOrWhiteSpace(displayType)
             ? member.TypeName
             : displayType,
-        offset = member.Offset,
-        offsetHex = member.OffsetHex,
-        size = member.Size,
-        sizeText = member.SizeText,
-        arrayDim = member.ArrayDim,
-        flags = member.FlagsHex,
-        nativeAddress = member.NativeAddressHex,
-        declaringType = member.DeclaringType,
-        inherited = member.IsInherited
-    };
+            offset = member.Offset,
+            offsetHex = member.OffsetHex,
+            size = member.Size,
+            sizeText = member.SizeText,
+            arrayDim = member.ArrayDim,
+            flags = member.FlagsHex,
+            nativeAddress = member.NativeAddressHex,
+            declaringType = member.DeclaringType,
+            inherited = member.IsInherited
+        };
 
     private static object ToUnrealMemberValueDto(
         UnrealMemberValueEntry entry)
@@ -4186,41 +4265,41 @@ public sealed class DebuggerMcpTools
 
     private static object ToInstructionAccessWatchDto(
         InstructionAccessWatchSnapshot snapshot) => new
-    {
-        watchId = snapshot.WatchId,
-        processId = snapshot.ProcessId,
-        processName = snapshot.ProcessName,
-        is64Bit = snapshot.Is64Bit,
-        instructionAddress = FormatAddress(snapshot.CodeAddress),
-        operandIndex = snapshot.OperandIndex,
-        operand = snapshot.OperandText,
-        defaultValueSize = snapshot.DefaultValueSize,
-        canParseMonoInstance = snapshot.CanParseMonoInstance,
-        monoBaseRegister = snapshot.MonoBaseRegisterName,
-        valueSize = snapshot.ValueSize,
-        state = snapshot.State == InstructionAccessWatchState.Running
+        {
+            watchId = snapshot.WatchId,
+            processId = snapshot.ProcessId,
+            processName = snapshot.ProcessName,
+            is64Bit = snapshot.Is64Bit,
+            instructionAddress = FormatAddress(snapshot.CodeAddress),
+            operandIndex = snapshot.OperandIndex,
+            operand = snapshot.OperandText,
+            defaultValueSize = snapshot.DefaultValueSize,
+            canParseMonoInstance = snapshot.CanParseMonoInstance,
+            monoBaseRegister = snapshot.MonoBaseRegisterName,
+            valueSize = snapshot.ValueSize,
+            state = snapshot.State == InstructionAccessWatchState.Running
             ? "running"
             : "stopped",
-        createdAt = snapshot.CreatedAt,
-        stoppedAt = snapshot.StoppedAt,
-        totalRecordCount = snapshot.TotalRecordCount,
-        addressCount = snapshot.AddressCount,
-        offset = snapshot.Offset,
-        limit = snapshot.Limit,
-        records = snapshot.Records.Select(record => new
-        {
-            address = FormatAddress(record.AccessAddress),
-            value = $"0x{record.Value:X}",
-            valueReadSucceeded = record.ValueReadSucceeded,
-            valueSize = record.ValueSize,
-            threadId = record.LastThreadId,
-            count = record.Count,
-            firstSeen = record.FirstSeen,
-            lastSeen = record.LastSeen,
-            monoBaseRegister = record.MonoBaseRegisterName,
-            monoBaseAddress = FormatAddress(record.MonoBaseAddress)
-        }).ToArray()
-    };
+            createdAt = snapshot.CreatedAt,
+            stoppedAt = snapshot.StoppedAt,
+            totalRecordCount = snapshot.TotalRecordCount,
+            addressCount = snapshot.AddressCount,
+            offset = snapshot.Offset,
+            limit = snapshot.Limit,
+            records = snapshot.Records.Select(record => new
+            {
+                address = FormatAddress(record.AccessAddress),
+                value = $"0x{record.Value:X}",
+                valueReadSucceeded = record.ValueReadSucceeded,
+                valueSize = record.ValueSize,
+                threadId = record.LastThreadId,
+                count = record.Count,
+                firstSeen = record.FirstSeen,
+                lastSeen = record.LastSeen,
+                monoBaseRegister = record.MonoBaseRegisterName,
+                monoBaseAddress = FormatAddress(record.MonoBaseAddress)
+            }).ToArray()
+        };
 
     internal static McpToolResult JsonResult(object value)
     {

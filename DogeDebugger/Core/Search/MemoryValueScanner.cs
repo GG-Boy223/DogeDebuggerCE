@@ -6,19 +6,9 @@ using DogeDebugger.Core.Process;
 
 namespace DogeDebugger.Core.Search;
 
-public sealed class MemoryValueScanner
+public sealed partial class MemoryValueScanner
 {
     private const int ChunkSize = 1024 * 1024;
-
-    private static readonly MemoryValueKind[] AllNumericKinds =
-    [
-        MemoryValueKind.Byte,
-        MemoryValueKind.Int16,
-        MemoryValueKind.Int32,
-        MemoryValueKind.Int64,
-        MemoryValueKind.Single,
-        MemoryValueKind.Double
-    ];
 
     private readonly MemoryRegionCatalog _regions;
 
@@ -28,343 +18,59 @@ public sealed class MemoryValueScanner
     }
 
     public MemoryValueScanResult InitialScan(
-        ITargetProcess process,
-        MemoryValueScanOptions options,
-        CancellationToken cancellationToken = default)
+        ITargetProcess process, MemoryValueScanOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(process); ArgumentNullException.ThrowIfNull(options);
+        var captured = options.Snapshot();
+        return WithDisplayContext(captured, InitialScanCore(process, captured, cancellationToken));
+    }
+    private static MemoryValueScanResult WithDisplayContext(MemoryValueScanOptions options, MemoryValueScanResult result)
+    {
+        int allWidth = MemoryScanDisplayContext.AllWidth(options);
+        foreach (var row in result.Matches) row.SetDisplayContext(options.Kind, MemoryScanDisplayContext.Width(options, row, allWidth));
+        return result;
+    }
+    private MemoryValueScanResult InitialScanCore(
+        ITargetProcess process, MemoryValueScanOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(process);
         ArgumentNullException.ThrowIfNull(options);
         ValidateOptions(options);
-
-        if (options.Kind == MemoryValueKind.AllTypes)
-        {
-            return InitialAllTypesScan(process, options, cancellationToken);
-        }
-
-        if (options.Kind == MemoryValueKind.ByteArray)
-        {
-            return InitialAobScan(process, options, cancellationToken);
-        }
-
-        MemoryValueSample? expected = null;
-        if (RequiresValue(options.Comparison))
-        {
-            if (!MemoryValueSample.TryParse(
-                    options.Value,
-                    options.Kind,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out expected) ||
-                expected is null)
-            {
-                throw new FormatException($"Could not parse '{options.Value}' as {options.Kind}.");
-            }
-        }
-
-        MemoryValueSample? second = null;
-        if (options.Comparison == MemoryValueComparison.Between)
-        {
-            if (string.IsNullOrEmpty(options.SecondValue) ||
-                !MemoryValueSample.TryParse(
-                    options.SecondValue,
-                    options.Kind,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out second) ||
-                second is null)
-            {
-                throw new FormatException("A valid second value is required for a between scan.");
-            }
-        }
-
-        int valueSize = expected?.Size ?? MemoryValueSample.SizeOf(options.Kind);
-        if (valueSize <= 0)
-        {
-            throw new NotSupportedException($"The value type {options.Kind} is not supported for numeric scans.");
-        }
-
-        List<MemoryValueMatch> matches = [];
-        ulong scanned = 0;
-        bool truncated = false;
-        byte[] buffer = new byte[ChunkSize + Math.Max(0, valueSize - 1)];
-
-        foreach (MemoryRegionInfo region in _regions.Enumerate(process))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!ShouldScan(region, options) || !region.IsReadable)
-            {
-                continue;
-            }
-
-            ulong start = AlignUp(
-                Math.Max(region.BaseAddress, options.StartAddress),
-                options.Alignment);
-            ulong end = Math.Min(region.BaseAddress + region.Size, options.EndAddress);
-            if (end <= start)
-            {
-                continue;
-            }
-
-            ulong cursor = start;
-            while (cursor < end)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                int requested = checked((int)Math.Min((ulong)ChunkSize, end - cursor));
-                int read = process.ReadBytesPartial(cursor, buffer.AsSpan(0, requested + valueSize - 1));
-                if (read < valueSize)
-                {
-                    cursor += (ulong)Math.Max(requested, 1);
-                    continue;
-                }
-
-                scanned += (ulong)read;
-                int lastOffset = Math.Max(0, read - valueSize);
-                for (int offset = 0; offset <= lastOffset; offset += options.Alignment)
-                {
-                    ReadOnlySpan<byte> candidateBytes = buffer.AsSpan(offset, valueSize);
-                    if (!MemoryValueSample.TryCreate(
-                            options.Kind,
-                            candidateBytes,
-                            options.IgnoreCase,
-                            options.TextEncoding,
-                            out MemoryValueSample? candidate) ||
-                        candidate is null ||
-                        !MatchesInitial(candidate, expected, second, options.Comparison))
-                    {
-                        continue;
-                    }
-
-                    byte[] currentBytes = candidate.Bytes;
-                    matches.Add(new MemoryValueMatch
-                    {
-                        Address = cursor + (ulong)offset,
-                        Kind = options.Kind,
-                        PreviousBytes = currentBytes,
-                        CurrentBytes = currentBytes,
-                        PreviousValueText = FormatValue(
-                            currentBytes,
-                            options.Kind,
-                            options.IgnoreCase,
-                            options.TextEncoding),
-                        DisplayValue = FormatValue(
-                            currentBytes,
-                            options.Kind,
-                            options.IgnoreCase,
-                            options.TextEncoding)
-                    });
-
-                    if (matches.Count >= options.MaximumResults)
-                    {
-                        truncated = true;
-                        return new MemoryValueScanResult
-                        {
-                            Truncated = true,
-                            ScannedBytes = scanned,
-                            Matches = matches
-                        };
-                    }
-                }
-
-                if (read < requested)
-                {
-                    cursor += (ulong)Math.Max(read, 1);
-                }
-                else
-                {
-                    cursor += (ulong)Math.Max(1, requested - valueSize + 1);
-                }
-            }
-        }
-
-        return new MemoryValueScanResult
-        {
-            Truncated = truncated,
-            ScannedBytes = scanned,
-            Matches = matches
-        };
+        if (options.Kind == MemoryValueKind.AllTypes && options.IncludeCustomTypes) return InitialAllScan(process, options.Snapshot(), cancellationToken);
+        if (options.Kind == MemoryValueKind.Custom) return InitialCustomScan(process, options.Snapshot(), cancellationToken);
+        if (options.Kind == MemoryValueKind.Binary) return InitialBitScan(process, options.Snapshot(), cancellationToken);
+        if (options.Kind == MemoryValueKind.Grouped) return InitialGroupScan(process, options.Snapshot(), cancellationToken);
+        if (options.Percentage || options.Comparison is MemoryValueComparison.Changed or MemoryValueComparison.Unchanged or
+            MemoryValueComparison.Increased or MemoryValueComparison.Decreased or MemoryValueComparison.IncreasedBy or MemoryValueComparison.DecreasedBy)
+            throw new InvalidOperationException("This comparison requires a previous scan.");
+        if (MemoryValueSample.IsString(options.Kind)) return InitialStringScan(process, options, cancellationToken);
+        if (options.Kind == MemoryValueKind.ByteArray) return InitialAobScan(process, options, cancellationToken);
+        return InitialNumericScan(process, options, cancellationToken);
     }
 
     public MemoryValueScanResult NextScan(
-        ITargetProcess process,
-        IReadOnlyList<MemoryValueMatch> previousMatches,
-        MemoryValueScanOptions options,
-        CancellationToken cancellationToken = default)
+        ITargetProcess process, IReadOnlyList<MemoryValueMatch> previousMatches,
+        MemoryValueScanOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(process); ArgumentNullException.ThrowIfNull(previousMatches); ArgumentNullException.ThrowIfNull(options);
+        var captured = options.Snapshot();
+        return WithDisplayContext(captured, NextScanCore(process, previousMatches, captured, cancellationToken));
+    }
+    private MemoryValueScanResult NextScanCore(
+        ITargetProcess process, IReadOnlyList<MemoryValueMatch> previousMatches,
+        MemoryValueScanOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(process);
         ArgumentNullException.ThrowIfNull(previousMatches);
         ArgumentNullException.ThrowIfNull(options);
         ValidateOptions(options);
-
-        if (options.Kind == MemoryValueKind.AllTypes)
-        {
-            return NextAllTypesScan(
-                process,
-                previousMatches,
-                options,
-                cancellationToken);
-        }
-
-        if (options.Kind == MemoryValueKind.ByteArray)
-        {
-            return NextAobScan(process, previousMatches, options, cancellationToken);
-        }
-
-        MemoryValueSample? expected = null;
-        if (RequiresValue(options.Comparison))
-        {
-            if (!MemoryValueSample.TryParse(
-                    options.Value,
-                    options.Kind,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out expected) ||
-                expected is null)
-            {
-                throw new FormatException($"Could not parse '{options.Value}' as {options.Kind}.");
-            }
-        }
-
-        MemoryValueSample? second = null;
-        if (options.Comparison == MemoryValueComparison.Between)
-        {
-            if (string.IsNullOrEmpty(options.SecondValue) ||
-                !MemoryValueSample.TryParse(
-                    options.SecondValue,
-                    options.Kind,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out second) ||
-                second is null)
-            {
-                throw new FormatException("A valid second value is required for a between scan.");
-            }
-        }
-
-        List<MemoryValueMatch> matches = [];
-        int valueSize = expected?.Size ?? MemoryValueSample.SizeOf(options.Kind);
-        if (valueSize <= 0)
-        {
-            throw new NotSupportedException($"The value type {options.Kind} is not supported for numeric scans.");
-        }
-
-        foreach (MemoryValueMatch previous in previousMatches)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!MemoryValueSample.TryCreate(
-                    options.Kind,
-                    previous.CurrentBytes,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out MemoryValueSample? previousValue) ||
-                previousValue is null)
-            {
-                continue;
-            }
-
-            byte[] currentBytes = process.ReadBytes(previous.Address, valueSize);
-            if (currentBytes.Length != valueSize ||
-                !MemoryValueSample.TryCreate(
-                    options.Kind,
-                    currentBytes,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out MemoryValueSample? currentValue) ||
-                currentValue is null)
-            {
-                continue;
-            }
-
-            bool matched = options.Comparison switch
-            {
-                MemoryValueComparison.UnknownInitialValue => true,
-                MemoryValueComparison.Changed => !previousValue.Matches(
-                    currentValue,
-                    MemoryValueComparison.Unchanged,
-                    second),
-                MemoryValueComparison.Unchanged => previousValue.Matches(
-                    currentValue,
-                    MemoryValueComparison.Unchanged,
-                    second),
-                MemoryValueComparison.Increased => currentValue.Matches(
-                    previousValue,
-                    MemoryValueComparison.GreaterThan,
-                    second),
-                MemoryValueComparison.Decreased => currentValue.Matches(
-                    previousValue,
-                    MemoryValueComparison.LessThan,
-                    second),
-                MemoryValueComparison.IncreasedBy => expected!.MatchesDifference(
-                    previousValue,
-                    currentValue,
-                    decreasing: false),
-                MemoryValueComparison.DecreasedBy => expected!.MatchesDifference(
-                    previousValue,
-                    currentValue,
-                    decreasing: true),
-                _ => expected!.Matches(currentValue, options.Comparison, second)
-            };
-
-            if (!matched)
-            {
-                continue;
-            }
-
-            matches.Add(new MemoryValueMatch
-            {
-                Address = previous.Address,
-                Kind = options.Kind,
-                PreviousBytes = previous.CurrentBytes,
-                CurrentBytes = currentBytes,
-                PreviousValueText = FormatValue(
-                    previous.CurrentBytes,
-                    options.Kind,
-                    options.IgnoreCase,
-                    options.TextEncoding),
-                DisplayValue = FormatValue(
-                    currentBytes,
-                    options.Kind,
-                    options.IgnoreCase,
-                    options.TextEncoding)
-            });
-        }
-
-        return new MemoryValueScanResult
-        {
-            ScannedBytes = (ulong)(previousMatches.Count * Math.Max(valueSize, 1)),
-            Matches = matches
-        };
-    }
-
-    private static bool MatchesInitial(
-        MemoryValueSample candidate,
-        MemoryValueSample? expected,
-        MemoryValueSample? second,
-        MemoryValueComparison comparison)
-    {
-        return comparison switch
-        {
-            MemoryValueComparison.UnknownInitialValue or
-            MemoryValueComparison.Changed or
-            MemoryValueComparison.Unchanged or
-            MemoryValueComparison.Increased or
-            MemoryValueComparison.Decreased or
-            MemoryValueComparison.IncreasedBy or
-            MemoryValueComparison.DecreasedBy => true,
-            _ => expected!.Matches(candidate, comparison, second)
-        };
-    }
-
-    private static bool RequiresValue(MemoryValueComparison comparison)
-    {
-        return comparison switch
-        {
-            MemoryValueComparison.UnknownInitialValue or
-            MemoryValueComparison.Changed or
-            MemoryValueComparison.Unchanged or
-            MemoryValueComparison.Increased or
-            MemoryValueComparison.Decreased => false,
-            _ => true
-        };
+        if (options.Kind == MemoryValueKind.AllTypes && options.IncludeCustomTypes) return NextAllScan(process, previousMatches, options.Snapshot(), cancellationToken);
+        if (options.Kind == MemoryValueKind.Custom) return NextCustomScan(process, previousMatches, options.Snapshot(), cancellationToken);
+        if (options.Kind == MemoryValueKind.Binary) return NextBitScan(process, previousMatches, options.Snapshot(), cancellationToken);
+        if (options.Kind == MemoryValueKind.Grouped) return NextGroupScan(process, previousMatches, options.Snapshot(), cancellationToken);
+        if (MemoryValueSample.IsString(options.Kind)) return NextStringScan(process, previousMatches, options, cancellationToken);
+        if (options.Kind == MemoryValueKind.ByteArray) return NextAobScan(process, previousMatches, options, cancellationToken);
+        return NextNumericScan(process, previousMatches, options, cancellationToken);
     }
 
     private static bool ShouldScan(MemoryRegionInfo region, MemoryValueScanOptions options)
@@ -422,20 +128,19 @@ public sealed class MemoryValueScanner
 
     private static void ValidateOptions(MemoryValueScanOptions options)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.Alignment);
+        if (!Enum.IsDefined(options.Kind) || !Enum.IsDefined(options.Comparison) || !Enum.IsDefined(options.FloatMode))
+            throw new ArgumentException("Invalid scan type, comparison or floating-point mode.");
+        MemoryScanNumericTypeSelection.Validate(options);
+        if (options.EndAddress < options.StartAddress) throw new ArgumentException("End address must not precede start address.");
+        if (options.Percentage && (options.Kind is MemoryValueKind.ByteArray or MemoryValueKind.Utf8String or MemoryValueKind.Utf16String ||
+            options.Comparison is not (MemoryValueComparison.Between or MemoryValueComparison.IncreasedBy or MemoryValueComparison.DecreasedBy)))
+            throw new ArgumentException("Percentage ranges are only valid for numeric between/increased-by/decreased-by rescans.");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaximumResults);
-        if (options.Alignment is not (1 or 2 or 4 or 8 or 16))
+        if (options.Kind != MemoryValueKind.Grouped)
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(options),
-                "Alignment must be 1, 2, 4, 8, or 16.");
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.Alignment);
+            _ = MemoryScanAddressFilter.FromOptions(options);
         }
-    }
-
-    private static ulong AlignUp(ulong value, int alignment)
-    {
-        ulong mask = (ulong)alignment - 1;
-        return (value + mask) & ~mask;
     }
 
     private static string FormatValue(
@@ -457,7 +162,7 @@ public sealed class MemoryValueScanner
             MemoryValueKind.Single => BitConverter.ToSingle(bytes).ToString("R", CultureInfo.InvariantCulture),
             MemoryValueKind.Double => BitConverter.ToDouble(bytes).ToString("R", CultureInfo.InvariantCulture),
             MemoryValueKind.Utf8String => textEncoding.GetString(bytes),
-            MemoryValueKind.Utf16String => textEncoding.GetString(bytes),
+            MemoryValueKind.Utf16String => Encoding.Unicode.GetString(bytes),
             _ => Convert.ToHexString(bytes)
         };
     }
@@ -467,6 +172,8 @@ public sealed class MemoryValueScanner
         MemoryValueScanOptions options,
         CancellationToken cancellationToken)
     {
+        if (options.Comparison is not (MemoryValueComparison.Exact or MemoryValueComparison.NotEqual))
+            throw new NotSupportedException("An initial byte-array scan requires an exact or not-equal pattern.");
         if (!BytePattern.TryParse(
                 options.Value,
                 out BytePattern? pattern,
@@ -475,44 +182,40 @@ public sealed class MemoryValueScanner
         {
             throw new FormatException(error);
         }
+        ValidatePatternWidth(pattern.Length);
 
         List<MemoryValueMatch> matches = [];
         ulong scanned = 0;
+        var filter = MemoryScanAddressFilter.FromOptions(options);
         byte[] buffer = new byte[ChunkSize + pattern.Length - 1];
-        foreach (MemoryRegionInfo region in _regions.Enumerate(process))
+        foreach (var range in ScanRanges(process, options, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!ShouldScan(region, options) || !region.IsReadable)
-            {
-                continue;
-            }
-
-            ulong start = Math.Max(region.BaseAddress, options.StartAddress);
-            ulong end = Math.Min(region.BaseAddress + region.Size, options.EndAddress);
-            if (end <= start)
-            {
-                continue;
-            }
-
-            ulong cursor = start;
+            ulong end = range.End;
+            ulong cursor = range.Start;
             while (cursor < end)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                int requested = checked((int)Math.Min((ulong)ChunkSize, end - cursor));
-                int read = process.ReadBytesPartial(
+                if (!filter.TryNext(cursor, end, out cursor)) break;
+                MemoryScanWindow window = MemoryScanWindow.Create(end - cursor, ChunkSize, pattern.Length);
+                int read = ReadScanWindow(process,
                     cursor,
-                    buffer.AsSpan(0, requested + pattern.Length - 1));
+                    buffer.AsSpan(0, window.ReadLength));
+                scanned += (ulong)read;
                 if (read < pattern.Length)
                 {
-                    cursor += (ulong)Math.Max(requested, 1);
+                    cursor += (uint)window.Advance(read, pattern.Length, cursor);
                     continue;
                 }
 
-                scanned += (ulong)read;
-                int lastOffset = read - pattern.Length;
-                for (int offset = 0; offset <= lastOffset; offset++)
+                int candidateCount = window.CandidateCount(read, pattern.Length);
+                int iteration = 0;
+                for (int offset = filter.FirstOffset(cursor, candidateCount);
+                     offset < candidateCount; offset = filter.NextOffset(offset, candidateCount))
                 {
-                    if (!pattern.Matches(buffer.AsSpan(offset, pattern.Length)))
+                    if ((iteration++ & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    bool equal = pattern.Matches(buffer.AsSpan(offset, pattern.Length));
+                    if (options.Comparison == MemoryValueComparison.Exact ? !equal : equal)
                     {
                         continue;
                     }
@@ -526,8 +229,8 @@ public sealed class MemoryValueScanner
                         Kind = MemoryValueKind.ByteArray,
                         PreviousBytes = currentBytes,
                         CurrentBytes = currentBytes,
-                        PreviousValueText = pattern.DisplayText,
-                        DisplayValue = pattern.DisplayText
+                        PreviousValueText = string.Join(' ', currentBytes.Select(static value => value.ToString("X2"))),
+                        DisplayValue = string.Join(' ', currentBytes.Select(static value => value.ToString("X2")))
                     });
                     if (matches.Count >= options.MaximumResults)
                     {
@@ -540,16 +243,7 @@ public sealed class MemoryValueScanner
                     }
                 }
 
-                if (read < requested)
-                {
-                    cursor += (ulong)Math.Max(read, 1);
-                }
-                else
-                {
-                    cursor += (ulong)Math.Max(
-                        1,
-                        requested - pattern.Length + 1);
-                }
+                cursor += (uint)window.Advance(read, pattern.Length, cursor);
             }
         }
 
@@ -566,27 +260,38 @@ public sealed class MemoryValueScanner
         MemoryValueScanOptions options,
         CancellationToken cancellationToken)
     {
-        if (!BytePattern.TryParse(
-                options.Value,
-                out BytePattern? pattern,
-                out string error) ||
-            pattern is null)
+        if (options.Comparison is not (MemoryValueComparison.Exact or MemoryValueComparison.NotEqual or
+            MemoryValueComparison.Changed or MemoryValueComparison.Unchanged or MemoryValueComparison.UnknownInitialValue))
+            throw new NotSupportedException("Byte-array rescans support exact, not-equal, changed, unchanged and a new baseline.");
+        if (previousMatches.Any(match => match.Kind != MemoryValueKind.ByteArray))
+            throw new InvalidOperationException("The value type changed after the first scan.");
+        BytePattern? pattern = null;
+        if (options.Comparison is MemoryValueComparison.Exact or MemoryValueComparison.NotEqual)
         {
-            throw new FormatException(error);
+            if (!BytePattern.TryParse(options.Value, out pattern, out string error) || pattern is null) throw new FormatException(error);
+            ValidatePatternWidth(pattern.Length);
         }
-
         List<MemoryValueMatch> matches = [];
+        ulong scanned = 0;
         foreach (MemoryValueMatch previous in previousMatches)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            int width = pattern?.Length ?? previous.CurrentBytes.Length;
+            ValidatePatternWidth(width);
+            if (!FitsScanRange(previous.Address, width, options)) continue;
             byte[] currentBytes = process.ReadBytes(
                 previous.Address,
-                pattern.Length);
-            if (currentBytes.Length != pattern.Length ||
-                !pattern.Matches(currentBytes))
+                width);
+            scanned += (uint)currentBytes.Length;
+            if (currentBytes.Length != width) continue;
+            bool equal = pattern?.Matches(currentBytes) ?? currentBytes.AsSpan().SequenceEqual(previous.CurrentBytes);
+            bool matched = options.Comparison switch
             {
-                continue;
-            }
+                MemoryValueComparison.Exact or MemoryValueComparison.Unchanged => equal,
+                MemoryValueComparison.NotEqual or MemoryValueComparison.Changed => !equal,
+                _ => true
+            };
+            if (!matched) continue;
 
             matches.Add(new MemoryValueMatch
             {
@@ -594,183 +299,10 @@ public sealed class MemoryValueScanner
                 Kind = MemoryValueKind.ByteArray,
                 PreviousBytes = previous.CurrentBytes,
                 CurrentBytes = currentBytes,
-                PreviousValueText = pattern.DisplayText,
-                DisplayValue = pattern.DisplayText
+                PreviousValueText = string.Join(' ', previous.CurrentBytes.Select(static value => value.ToString("X2"))),
+                DisplayValue = string.Join(' ', currentBytes.Select(static value => value.ToString("X2")))
             });
-        }
-
-        return new MemoryValueScanResult
-        {
-            ScannedBytes = (ulong)(previousMatches.Count * pattern.Length),
-            Matches = matches
-        };
-    }
-
-    private MemoryValueScanResult InitialAllTypesScan(
-        ITargetProcess process,
-        MemoryValueScanOptions options,
-        CancellationToken cancellationToken)
-    {
-        Dictionary<MemoryValueKind, MemoryValueSample?> expected = [];
-        Dictionary<MemoryValueKind, MemoryValueSample?> second = [];
-        foreach (MemoryValueKind kind in AllNumericKinds)
-        {
-            if (RequiresValue(options.Comparison))
-            {
-                if (!MemoryValueSample.TryParse(
-                        options.Value,
-                        kind,
-                        options.IgnoreCase,
-                        options.TextEncoding,
-                        out MemoryValueSample? expectedSample) ||
-                    expectedSample is null)
-                {
-                    expected[kind] = null;
-                }
-                else
-                {
-                    expected[kind] = expectedSample;
-                }
-            }
-
-            if (options.Comparison == MemoryValueComparison.Between)
-            {
-                if (!MemoryValueSample.TryParse(
-                        options.SecondValue ?? string.Empty,
-                        kind,
-                        options.IgnoreCase,
-                        options.TextEncoding,
-                        out MemoryValueSample? secondSample) ||
-                    secondSample is null)
-                {
-                    second[kind] = null;
-                }
-                else
-                {
-                    second[kind] = secondSample;
-                }
-            }
-        }
-
-        if (RequiresValue(options.Comparison) &&
-            expected.Values.All(static value => value is null))
-        {
-            throw new FormatException(
-                $"Could not parse '{options.Value}' as any supported value type.");
-        }
-
-        List<MemoryValueMatch> matches = [];
-        ulong scanned = 0;
-        const int maximumValueSize = sizeof(double);
-        byte[] buffer = new byte[ChunkSize + maximumValueSize - 1];
-
-        foreach (MemoryRegionInfo region in _regions.Enumerate(process))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!ShouldScan(region, options) || !region.IsReadable)
-            {
-                continue;
-            }
-
-            ulong start = AlignUp(
-                Math.Max(region.BaseAddress, options.StartAddress),
-                options.Alignment);
-            ulong end = Math.Min(region.BaseAddress + region.Size, options.EndAddress);
-            if (end <= start)
-            {
-                continue;
-            }
-
-            ulong cursor = start;
-            while (cursor < end)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                int requested = checked((int)Math.Min((ulong)ChunkSize, end - cursor));
-                int read = process.ReadBytesPartial(
-                    cursor,
-                    buffer.AsSpan(0, requested + maximumValueSize - 1));
-                if (read < 1)
-                {
-                    cursor += (ulong)Math.Max(requested, 1);
-                    continue;
-                }
-
-                scanned += (ulong)read;
-                int lastOffset = Math.Max(0, read - 1);
-                for (int offset = 0; offset <= lastOffset; offset += options.Alignment)
-                {
-                    foreach (MemoryValueKind kind in AllNumericKinds)
-                    {
-                        int valueSize = MemoryValueSample.SizeOf(kind);
-                        MemoryValueSample? expectedSample =
-                            expected.GetValueOrDefault(kind);
-                        MemoryValueSample? secondSample =
-                            second.GetValueOrDefault(kind);
-                        if ((RequiresValue(options.Comparison) &&
-                             expectedSample is null) ||
-                            (options.Comparison == MemoryValueComparison.Between &&
-                             secondSample is null))
-                        {
-                            continue;
-                        }
-
-                        if (offset + valueSize > read ||
-                            !MemoryValueSample.TryCreate(
-                                kind,
-                                buffer.AsSpan(offset, valueSize),
-                                options.IgnoreCase,
-                                options.TextEncoding,
-                                out MemoryValueSample? candidate) ||
-                            candidate is null ||
-                            !MatchesInitial(
-                                candidate,
-                                expectedSample,
-                                secondSample,
-                                options.Comparison))
-                        {
-                            continue;
-                        }
-
-                        byte[] currentBytes = candidate.Bytes;
-                        matches.Add(new MemoryValueMatch
-                        {
-                            Address = cursor + (ulong)offset,
-                            Kind = kind,
-                            PreviousBytes = currentBytes,
-                            CurrentBytes = currentBytes,
-                            PreviousValueText = FormatValue(
-                                currentBytes,
-                                kind,
-                                options.IgnoreCase,
-                                options.TextEncoding),
-                            DisplayValue = FormatValue(
-                                currentBytes,
-                                kind,
-                                options.IgnoreCase,
-                                options.TextEncoding)
-                        });
-
-                        if (matches.Count >= options.MaximumResults)
-                        {
-                            return new MemoryValueScanResult
-                            {
-                                Truncated = true,
-                                ScannedBytes = scanned,
-                                Matches = matches
-                            };
-                        }
-                    }
-                }
-
-                if (read < requested)
-                {
-                    cursor += (ulong)Math.Max(read, 1);
-                }
-                else
-                {
-                    cursor += (ulong)Math.Max(1, requested - maximumValueSize + 1);
-                }
-            }
+            if (matches.Count >= options.MaximumResults) return new() { Matches = matches, ScannedBytes = scanned, Truncated = true };
         }
 
         return new MemoryValueScanResult
@@ -780,135 +312,9 @@ public sealed class MemoryValueScanner
         };
     }
 
-    private static MemoryValueScanResult NextAllTypesScan(
-        ITargetProcess process,
-        IReadOnlyList<MemoryValueMatch> previousMatches,
-        MemoryValueScanOptions options,
-        CancellationToken cancellationToken)
+    private static void ValidatePatternWidth(int width)
     {
-        List<MemoryValueMatch> matches = [];
-        ulong scanned = 0;
-
-        foreach (MemoryValueMatch previous in previousMatches)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            MemoryValueKind kind = previous.Kind == MemoryValueKind.AllTypes
-                ? MemoryValueKind.Int32
-                : previous.Kind;
-            int valueSize = MemoryValueSample.SizeOf(kind);
-            if (valueSize <= 0)
-            {
-                continue;
-            }
-
-            if (!MemoryValueSample.TryCreate(
-                    kind,
-                    previous.CurrentBytes,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out MemoryValueSample? previousValue) ||
-                previousValue is null)
-            {
-                continue;
-            }
-
-            MemoryValueSample? expected = null;
-            if (RequiresValue(options.Comparison) &&
-                (!MemoryValueSample.TryParse(
-                    options.Value,
-                    kind,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out expected) ||
-                 expected is null))
-            {
-                continue;
-            }
-
-            MemoryValueSample? second = null;
-            if (options.Comparison == MemoryValueComparison.Between &&
-                (!MemoryValueSample.TryParse(
-                    options.SecondValue ?? string.Empty,
-                    kind,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out second) ||
-                 second is null))
-            {
-                continue;
-            }
-
-            byte[] currentBytes = process.ReadBytes(previous.Address, valueSize);
-            scanned += (ulong)Math.Max(valueSize, 1);
-            if (currentBytes.Length != valueSize ||
-                !MemoryValueSample.TryCreate(
-                    kind,
-                    currentBytes,
-                    options.IgnoreCase,
-                    options.TextEncoding,
-                    out MemoryValueSample? currentValue) ||
-                currentValue is null)
-            {
-                continue;
-            }
-
-            bool matched = options.Comparison switch
-            {
-                MemoryValueComparison.UnknownInitialValue => true,
-                MemoryValueComparison.Changed => !previousValue.Matches(
-                    currentValue,
-                    MemoryValueComparison.Unchanged,
-                    second),
-                MemoryValueComparison.Unchanged => previousValue.Matches(
-                    currentValue,
-                    MemoryValueComparison.Unchanged,
-                    second),
-                MemoryValueComparison.Increased => currentValue.Matches(
-                    previousValue,
-                    MemoryValueComparison.GreaterThan,
-                    second),
-                MemoryValueComparison.Decreased => currentValue.Matches(
-                    previousValue,
-                    MemoryValueComparison.LessThan,
-                    second),
-                MemoryValueComparison.IncreasedBy => expected!.MatchesDifference(
-                    previousValue,
-                    currentValue,
-                    decreasing: false),
-                MemoryValueComparison.DecreasedBy => expected!.MatchesDifference(
-                    previousValue,
-                    currentValue,
-                    decreasing: true),
-                _ => expected!.Matches(currentValue, options.Comparison, second)
-            };
-            if (!matched)
-            {
-                continue;
-            }
-
-            matches.Add(new MemoryValueMatch
-            {
-                Address = previous.Address,
-                Kind = kind,
-                PreviousBytes = previous.CurrentBytes,
-                CurrentBytes = currentBytes,
-                PreviousValueText = FormatValue(
-                    previous.CurrentBytes,
-                    kind,
-                    options.IgnoreCase,
-                    options.TextEncoding),
-                DisplayValue = FormatValue(
-                    currentBytes,
-                    kind,
-                    options.IgnoreCase,
-                    options.TextEncoding)
-            });
-        }
-
-        return new MemoryValueScanResult
-        {
-            ScannedBytes = scanned,
-            Matches = matches
-        };
+        if (width is < 1 or > 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(width), "Byte pattern width must be between 1 byte and 1 MiB.");
     }
+
 }

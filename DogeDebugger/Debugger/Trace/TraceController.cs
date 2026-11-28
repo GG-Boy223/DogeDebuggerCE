@@ -16,6 +16,10 @@ public sealed class TraceController
     {
         _session = session;
         _session.Paused += OnPaused;
+        _session.StateChanged += (_, args) =>
+        {
+            if (!args.IsDebugging && IsTracing) Complete("DebuggerDetached");
+        };
     }
 
     public TraceSession? CurrentSession { get; private set; }

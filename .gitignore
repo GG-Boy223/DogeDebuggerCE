@@ -36,3 +36,12 @@ shortcuts.json
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Native verification artifacts
+artifacts/
+verification/NativeFixture/*.exe
+verification/NativeFixture/*.obj
+verification/NativeFixture/*.pdb
+verification/NativeFixture/*.ilk
+verification/NativeFixture/*.lib
+verification/NativeFixture/*.exp

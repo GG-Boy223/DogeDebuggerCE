@@ -26,6 +26,7 @@ public sealed class TargetProcess : ITargetProcess
     private bool _disposed;
 
     public int ProcessId { get; private set; }
+    public Guid SessionIdentity { get; private set; }
 
     public string ProcessName { get; private set; } = string.Empty;
 
@@ -101,6 +102,7 @@ public sealed class TargetProcess : ITargetProcess
                 : filePath;
             Is64Bit = !NativeMethods.IsWow64Process(rawHandle, out bool isWow64) || !isWow64;
             _hasMemory = true;
+            SessionIdentity = Guid.NewGuid();
             NotifyStateChanged(nameof(IsOpen));
             Opened?.Invoke(this);
             return true;
@@ -149,6 +151,7 @@ public sealed class TargetProcess : ITargetProcess
             : filePath;
         Is64Bit = !NativeMethods.IsWow64Process(ownedHandle, out bool isWow64) || !isWow64;
         _hasMemory = true;
+        SessionIdentity = Guid.NewGuid();
         NotifyStateChanged(nameof(IsOpen));
         Opened?.Invoke(this);
         return true;

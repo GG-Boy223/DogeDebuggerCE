@@ -19,7 +19,7 @@ public sealed class ModuleCatalog
 
         using SafeNativeHandle snapshot = new(
             NativeMethods.CreateToolhelp32Snapshot(
-                NativeMethods.Th32csSnapshotModule,
+                NativeMethods.Th32csSnapshotModule | 0x00000010, // include WOW64 modules
                 checked((uint)process.ProcessId)));
 
         if (snapshot.IsInvalid)
@@ -59,7 +59,7 @@ public sealed class ModuleCatalog
             hasEntry = NativeMethods.Module32NextW(snapshot.DangerousGetHandle(), ref nativeEntry);
         }
 
-        return modules.ToArray();
+        return modules.DistinctBy(static module => module.BaseAddress).ToArray();
     }
 
     public static ModuleDescriptor? FindByAddress(

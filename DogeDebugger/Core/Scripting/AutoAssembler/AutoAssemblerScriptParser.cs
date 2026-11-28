@@ -75,11 +75,11 @@ internal static class AutoAssemblerScriptParser
     /// </summary>
     public static void StripComments(IList<AutoAssemblerScriptLine> lines)
     {
+        bool insideBlockComment = false;
+        bool insideBraceComment = false;
         for (int index = 0; index < lines.Count; index++)
         {
             char[] characters = lines[index].Text.ToCharArray();
-            bool insideBlockComment = false;
-            bool insideBraceComment = false;
             bool insideQuote = false;
             bool truncated = false;
             int length = characters.Length;
